@@ -629,7 +629,8 @@ class DetailViewModel(
             val next = if (take) it.copy(seasons = seasons!!).withoutGoneShownSeason() else it
             if (initial) next.copy(isLoadingSeasons = false, seasonsSettled = true) else next
         }
-        syncSelection(resyncEpisodes = false)
+        // A retry summary can finish before its seasons, while syncSelection is gated.
+        syncSelection(resyncEpisodes = initial && _state.value.listError)
     }
 
     /**

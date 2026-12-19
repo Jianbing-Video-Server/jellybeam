@@ -2467,6 +2467,30 @@ class DetailViewModelTest {
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
+    fun `retry reloads failed episodes when the summary arrives before seasons`() = runTest {
+        withScriptedSeries { gateway, viewModel ->
+            runCurrent()
+            gateway.seasonReads.single().complete(listSeasons)
+            gateway.summaryReads.single().complete(listSummary)
+            runCurrent()
+            gateway.episodeReads.last().fail()
+            runCurrent()
+            assertTrue(viewModel.state.value.listError)
+            viewModel.retryLists()
+            runCurrent()
+            gateway.summaryReads.last().complete(listSummary)
+            runCurrent()
+            gateway.seasonReads.last().complete(listSeasons)
+            runCurrent()
+            assertTrue(gateway.episodeReads.last().complete(listOf(listEpisode)))
+            runCurrent()
+            assertEquals(listOf(listEpisode), viewModel.state.value.seasonEpisodes)
+            assertFalse(viewModel.state.value.listError)
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
     fun `the seasons read decides the list error, a stale failure after a newer success does not`() = runTest {
         for ((name, outcome) in listOf("ok" to false, "failed" to true)) {
             withScriptedSeries { gateway, viewModel ->

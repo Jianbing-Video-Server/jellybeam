@@ -631,7 +631,7 @@ internal fun ClassicHomeScreen(
                 if (event.key == Key.DirectionUp && topNavigation != null &&
                     (topRegionHadFocus || (shelves.isEmpty() && hero == null))
                 ) {
-                    return@onPreviewKeyEvent topNavigation.requestFocus()
+                    return@onPreviewKeyEvent tv.jellybeam.ui.focus.tryRequestFocus { topNavigation.requestFocus() }
                 }
                 val direction = when (event.key) {
                     Key.DirectionDown -> FocusDirection.Down

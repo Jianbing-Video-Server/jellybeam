@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -319,9 +320,9 @@ fun LibraryScreen(
     // lands on [initialFocusRequester]. Hoisted to a `val` so the refresh guard below shares one
     // fallback with [FocusRestorer], which also guards an empty grid indexing into an empty list.
     val libraryFallback = fallback@{
+        val items = state.items
+        if (items.isEmpty()) return@fallback null
         if (memory.seeded) {
-            val items = state.items
-            if (items.isEmpty()) return@fallback initialFocusRequester.asFocusTarget()
             val index = gridState.firstVisibleItemIndex.coerceIn(0, items.lastIndex)
             memory.target("card:${items[index].id}") ?: initialFocusRequester.asFocusTarget()
         } else {
@@ -377,11 +378,10 @@ fun LibraryScreen(
         val moved = stripOriginSort != null &&
             (stripOriginSort != state.sort || stripOriginFilters != state.filters)
         scope.launch {
-            if (moved || originKey == null) {
+            val restored = !moved && originKey != null && memory.placeByKeys(listOf(originKey), focusGate) != null
+            if (!restored) {
                 gridState.scrollToItem(0)
                 state.items.firstOrNull()?.let { memory.placeByKeys(listOf("card:${it.id}"), focusGate) }
-            } else {
-                memory.placeByKeys(listOf(originKey), focusGate)
             }
             gridState.animateScrollToItem(0)
         }
@@ -415,8 +415,9 @@ fun LibraryScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(JellybeamTheme.Notte)
-            // Tracks [libraryHasFocus] for the refresh guard above (no `focusGroup()` needed).
+            // Observe the whole screen, including sort chips and rail, while posters refresh.
             .onFocusChanged { libraryHasFocus = it.hasFocus }
+            .focusGroup()
             .onPreviewKeyEvent { event ->
                 if (view.kind == ViewKind.LIBRARY && GridPaging.isPagingKey(event.key)) {
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -479,8 +480,7 @@ fun LibraryScreen(
                     if (idx != null && idx in state.items.indices && (idx % gridColumns == gridColumns - 1 || idx == state.items.lastIndex)) {
                         railOriginKey = "card:${state.items[idx].id}"
                         railIndex = IndexRailModel.entryIndexForOffset(railEntries, idx)
-                        railRequester.requestFocus()
-                        return@onPreviewKeyEvent true
+                        return@onPreviewKeyEvent tv.jellybeam.ui.focus.tryRequestFocus { railRequester.requestFocus() }
                     }
                 }
                 false

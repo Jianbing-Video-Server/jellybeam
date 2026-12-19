@@ -215,8 +215,8 @@ internal fun LibrarySortStrip(
                         Key.DirectionLeft -> focusIndex <= 0
                         Key.DirectionRight -> focusIndex >= rowSize - 1
                         Key.DirectionUp -> if (focusRow == StripRow.SORT && !earlierLine) {
-                            if (panel == null) topNavigation?.requestFocus()
-                            true
+                            if (panel != null) true else topNavigation != null &&
+                                tv.jellybeam.ui.focus.tryRequestFocus { topNavigation.requestFocus() }
                         } else false
                         Key.DirectionDown -> when {
                             laterLine -> false

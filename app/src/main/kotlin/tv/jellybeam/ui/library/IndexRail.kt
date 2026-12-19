@@ -53,7 +53,6 @@ import tv.jellybeam.ui.common.tvControlLift
 import tv.jellybeam.ui.focus.LocalFocusGate
 import tv.jellybeam.ui.focus.FocusMemory
 import tv.jellybeam.ui.focus.placeByKeys
-import tv.jellybeam.ui.focus.requestFocusWithRetry
 import tv.jellybeam.ui.nav.OwnDrawerLeft
 
 /** docs/16-library-sort-filter.md §4.4: rail column width, wide enough that `1h30` never clips. */
@@ -170,9 +169,12 @@ internal fun IndexRail(
     }
 
     BackHandler(enabled = isTop && railFocused) {
-        val key = originKey
-        if (key != null) {
-            scope.launch { memory.placeByKeys(listOf(key), focusGate) }
+        jumpJob?.cancel()
+        gridStep?.cancel()
+        gridStep = scope.launch {
+            val visible = viewModel.state.value.items.getOrNull(gridState.firstVisibleItemIndex)
+            val fallback = visible?.let { "card:${it.id}" }
+            memory.placeByKeys(listOfNotNull(originKey, fallback).distinct(), focusGate)
         }
     }
 
@@ -192,14 +194,12 @@ internal fun IndexRail(
                         true
                     }
                     // A jump still in flight would scroll to its own target after focus lands.
-                    Key.DirectionLeft -> {
+                    Key.DirectionLeft, in RAIL_SELECT_KEYS -> {
+                        val entry = entries.getOrNull(railIndex) ?: entries.getOrNull(current)
+                            ?: return@onPreviewKeyEvent false
                         jumpJob?.cancel()
-                        focusGridEntry(entries.getOrNull(railIndex), scope, viewModel, gridState, memory, focusGate, columns)
-                        true
-                    }
-                    in RAIL_SELECT_KEYS -> {
-                        jumpJob?.cancel()
-                        focusGridEntry(entries.getOrNull(railIndex), scope, viewModel, gridState, memory, focusGate, columns)
+                        gridStep?.cancel()
+                        gridStep = focusGridEntry(entry, scope, viewModel, gridState, memory, focusGate, columns)
                         true
                     }
                     Key.DirectionRight -> true
@@ -267,11 +267,10 @@ private fun focusGridEntry(
     if (entry == null) return null
     return scope.launch {
         val loaded = viewModel.ensureLoadedThrough(entry.offset)
-        gridState.scrollToItem(GridPaging.rowStart(entry.offset, columns))
         val items = viewModel.state.value.items
-        val card = (if (loaded) items.getOrNull(entry.offset) else null) ?: items.lastOrNull()
-        if (card != null) {
-            requestFocusWithRetry(focusGate) { memory.target("card:${card.id}")?.requestFocus() ?: false }
-        }
+        if (items.isEmpty()) return@launch
+        val target = if (loaded) entry.offset.coerceIn(items.indices) else items.lastIndex
+        gridState.scrollToItem(GridPaging.rowStart(target, columns))
+        memory.placeByKeys(listOf("card:${items[target].id}"), focusGate)
     }
 }

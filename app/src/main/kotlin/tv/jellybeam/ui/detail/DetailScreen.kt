@@ -714,6 +714,7 @@ private fun EpisodeDetailScreen(
     FocusRestorer(
         memory = memory,
         isTop = isTop,
+        ready = sourceFocusReady(sources),
         fallback = episodeFallback,
         tag = "detail-episode",
     )
@@ -743,30 +744,36 @@ private fun EpisodeDetailScreen(
         // The panel holds focus outside the page; its close needs no release (docs/15 §5).
         if (panelOpen) refreshOwner.ownershipLost()
     }
-    // P2-b: opening the drawer leaves this body top+resumed with focus moved outside its root and
-    // [memory] not frozen, so a live refresh could steal focus back behind it. [drawerOpen] closes
-    // that gap without adding new freeze/restore machinery; [onDrawerClosed] returns `false` and
-    // lets [tv.jellybeam.ui.nav.NavDrawerHost]'s generic restore keep doing its own job.
+    // Block refresh behind the drawer and restore the exact control on return.
     var drawerOpen by remember(card.id) { mutableStateOf(false) }
+    var returningFromDrawer by remember(card.id) { mutableStateOf(false) }
     val drawerFocusCoordinator = LocalDrawerFocusCoordinator.current
     if (drawerFocusCoordinator != null) {
         // `SideEffect`, not `remember`, so these closures always see the current recomposition's
         // state.
         SideEffect {
             drawerFocusCoordinator.onDrawerOpened = {
+                returningFromDrawer = false
                 drawerOpen = true
                 refreshOwner.ownershipLost()
             }
-            drawerFocusCoordinator.onDrawerClosed = { _ ->
+            drawerFocusCoordinator.onDrawerClosed = { navigatingAway ->
                 drawerOpen = false
-                false
+                returningFromDrawer = !navigatingAway
+                returningFromDrawer
             }
+        }
+    }
+    LaunchedEffect(returningFromDrawer, isTop, panelOpen) {
+        if (returningFromDrawer && isTop && !panelOpen) {
+            memory.restoreNow(focusGate, fallback = episodeFallback, tag = "detail-episode-drawer")
+            returningFromDrawer = false
         }
     }
     // [latestPanelOpen] is read (`rememberUpdatedState`) instead of the `panelOpen` param
     // directly, so a panel-open landing mid-`frame` can't be outrun by a stale eligibility read.
     val latestPanelOpen by rememberUpdatedState(panelOpen)
-    LaunchedEffect(card, detail, nextEpisode) {
+    LaunchedEffect(card, detail, nextEpisode, hasPrimaryAction, sources.choices) {
         refreshOwner.restoreOnRefresh(
             scope = synopsisScope,
             memory = memory,
@@ -1146,7 +1153,7 @@ private fun SeriesDetailScreen(
     val cardWindowActive = contentEndInset > 0.dp
     val selectedSeason = remember(seasons, selectedSeasonId) { seasons.firstOrNull { it.id == selectedSeasonId } }
     val strings = rememberUiStrings()
-    val primaryAction = remember(card.id, seriesPlay) { DetailFormatting.resolvePrimaryAction(strings, card, seriesPlay) }
+    val primaryAction = remember(strings, card, seriesPlay) { DetailFormatting.resolvePrimaryAction(strings, card, seriesPlay) }
     val hasPrimaryButton = DetailFormatting.primaryTakesFocus(primaryAction)
     val hasChips = seasons.size > 1
     val castMembers = remember(detail) { DetailFormatting.castMembers(detail?.people.orEmpty()) }
@@ -1245,23 +1252,32 @@ private fun SeriesDetailScreen(
     }
     // P2-b: same shape as [EpisodeDetailScreen]'s identical fix.
     var drawerOpen by remember(card.id) { mutableStateOf(false) }
+    var returningFromDrawer by remember(card.id) { mutableStateOf(false) }
     val drawerFocusCoordinator = LocalDrawerFocusCoordinator.current
     if (drawerFocusCoordinator != null) {
         SideEffect {
             drawerFocusCoordinator.onDrawerOpened = {
+                returningFromDrawer = false
                 drawerOpen = true
                 refreshOwner.ownershipLost()
             }
-            drawerFocusCoordinator.onDrawerClosed = { _ ->
+            drawerFocusCoordinator.onDrawerClosed = { navigatingAway ->
                 drawerOpen = false
-                false
+                returningFromDrawer = !navigatingAway
+                returningFromDrawer
             }
+        }
+    }
+    LaunchedEffect(returningFromDrawer, isTop, panelOpen) {
+        if (returningFromDrawer && isTop && !panelOpen) {
+            memory.restoreNow(focusGate, fallback = seriesFallback, tag = "detail-series-drawer")
+            returningFromDrawer = false
         }
     }
     val latestPanelOpen by rememberUpdatedState(panelOpen)
     // [listError]: a good Retry removes the focused Retry chip; the guard then lands on the
     // selected season chip (docs/15 §3).
-    LaunchedEffect(card, seasons, episodes, castMembers, similar, listError) {
+    LaunchedEffect(card, seasons, episodes, castMembers, similar, listError, hasPrimaryButton) {
         refreshOwner.restoreOnRefresh(
             scope = synopsisScope,
             memory = memory,
@@ -1954,6 +1970,7 @@ private fun MovieDetailScreen(
     FocusRestorer(
         memory = memory,
         isTop = isTop,
+        ready = sourceFocusReady(sources),
         fallback = movieFallback,
         tag = "detail-movie",
     )
@@ -2000,21 +2017,30 @@ private fun MovieDetailScreen(
     }
     // P2-b: same shape as [EpisodeDetailScreen]'s identical fix.
     var drawerOpen by remember(card.id) { mutableStateOf(false) }
+    var returningFromDrawer by remember(card.id) { mutableStateOf(false) }
     val drawerFocusCoordinator = LocalDrawerFocusCoordinator.current
     if (drawerFocusCoordinator != null) {
         SideEffect {
             drawerFocusCoordinator.onDrawerOpened = {
+                returningFromDrawer = false
                 drawerOpen = true
                 refreshOwner.ownershipLost()
             }
-            drawerFocusCoordinator.onDrawerClosed = { _ ->
+            drawerFocusCoordinator.onDrawerClosed = { navigatingAway ->
                 drawerOpen = false
-                false
+                returningFromDrawer = !navigatingAway
+                returningFromDrawer
             }
         }
     }
+    LaunchedEffect(returningFromDrawer, isTop, panelOpen) {
+        if (returningFromDrawer && isTop && !panelOpen) {
+            memory.restoreNow(focusGate, fallback = movieFallback, tag = "detail-movie-drawer")
+            returningFromDrawer = false
+        }
+    }
     val latestPanelOpen by rememberUpdatedState(panelOpen)
-    LaunchedEffect(card, castMembers, similar) {
+    LaunchedEffect(card, castMembers, similar, hasPrimaryButton, sources.choices) {
         refreshOwner.restoreOnRefresh(
             scope = synopsisScope,
             memory = memory,

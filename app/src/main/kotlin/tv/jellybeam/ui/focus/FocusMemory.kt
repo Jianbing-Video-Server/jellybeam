@@ -246,9 +246,7 @@ internal suspend fun FocusMemory.restoreNow(
     val keys = resolveRestoreOrder(lastKey, invokerKey, selectedKey())
     val placed = placeByKeys(keys, focusGate)
     if (placed == null) {
-        fallback()?.let { target ->
-            requestFocusUntilSuccess(focusGate) { target.requestFocus() }
-        }
+        requestCurrentTarget(focusGate, fallback)
     }
     invokerKey = null
     seeded = true
@@ -304,6 +302,8 @@ internal fun FocusRestorer(
 ) {
     val focusGate = LocalFocusGate.current
     val reentry = rememberReentryHandler(memory, focusGate, ready, selectedKey, fallback, modal)
+    val currentFallback by rememberUpdatedState(fallback)
+    val currentModal by rememberUpdatedState(modal)
     // docs/15 §4: a new reloadKey is a fresh landing; applied at commit, before the effect below restarts.
     DisposableEffect(reloadKey) {
         memory.seeded = false
@@ -319,11 +319,11 @@ internal fun FocusRestorer(
         if (!ready) return@LaunchedEffect
         // Placed and still top (a reload finished while top): nothing to place, tracking is live.
         if (memory.seeded && !memory.offTop) return@LaunchedEffect
-        val dialog = modal()
-        if (dialog != null) {
-            memory.withPlacement { requestFocusUntilSuccess(focusGate) { dialog.requestFocus() } }
+        if (currentModal() != null) {
+            memory.withPlacement { requestCurrentTarget(focusGate) { currentModal() ?: currentFallback() } }
+            memory.seeded = true
         } else {
-            memory.restoreNow(focusGate, selectedKey, fallback, tag)
+            memory.restoreNow(focusGate, selectedKey, { currentModal() ?: currentFallback() }, tag)
         }
         // Only a placement that finished lifts offTop; a cancelled one leaves the screen frozen.
         memory.offTop = false

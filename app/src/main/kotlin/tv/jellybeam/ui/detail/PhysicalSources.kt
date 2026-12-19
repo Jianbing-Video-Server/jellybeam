@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import tv.jellybeam.AppGraph
 import tv.jellybeam.TvDesign
 import tv.jellybeam.data.SourceDetails
@@ -76,6 +77,20 @@ internal fun rememberPhysicalSources(entry: Card, isTop: Boolean): PhysicalSourc
         else -> null
     }
     return PhysicalSources(choices, preferred, blockedLabel) { card -> selected = card }
+}
+
+// Give a fast source check a chance to seed Play. A slow server must still leave the menu reachable.
+@Composable
+internal fun sourceFocusReady(sources: PhysicalSources): Boolean {
+    val checking = sources.blockedLabel == R.string.media_source_checking
+    var allowFallback by remember(sources.selectedCard.id, checking) { mutableStateOf(false) }
+    LaunchedEffect(checking) {
+        if (checking) {
+            delay(350)
+            allowFallback = true
+        }
+    }
+    return !checking || allowFallback
 }
 
 @Composable

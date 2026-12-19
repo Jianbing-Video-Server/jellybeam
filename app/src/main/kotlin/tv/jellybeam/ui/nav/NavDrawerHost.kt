@@ -342,7 +342,8 @@ fun NavDrawerHost(
             if (isTop) drawerOpenSink?.value = isOpen
             onDispose { if (isTop) drawerOpenSink?.value = false }
         }
-        BackHandler(enabled = isTop && isOpen) { enterContent() }
+        // An empty page may decline focus. Let a second Back reach the stack in that case.
+        BackHandler(enabled = isTop && isOpen && holdContent) { enterContent() }
         @Composable
         fun Navigation(modifier: Modifier = Modifier) {
             TopNavigationBar(
@@ -361,6 +362,7 @@ fun NavDrawerHost(
                 onEnterContent = ::enterContent,
                 modifier = modifier.onFocusChanged { state ->
                     if (state.hasFocus && !isOpen) {
+                        contentRestoreJob?.cancel()
                         holdContent = true
                         drawerFocusCoordinator.onDrawerOpened()
                     }
@@ -408,9 +410,13 @@ fun NavDrawerHost(
         contentRestoreJob?.cancel()
         if (!navigatingAway && !handledByContent) {
             contentRestoreJob = focusScope.launch {
-                requestFocusUntilSuccess(focusGate) { contentFocusRequester.requestFocus() }
+                tv.jellybeam.ui.focus.requestFocusWithRetry(focusGate) { contentFocusRequester.requestFocus() }
             }
         }
+    }
+
+    LaunchedEffect(isTop) {
+        if (!isTop && isOpen) closeDrawer(navigatingAway = true)
     }
 
     fun openDrawer() {
@@ -498,7 +504,7 @@ fun NavDrawerHost(
             onSelect = { entry ->
                 // Current rows are no-ops (restore like Back/Right); other rows navigate away.
                 closeDrawer(navigatingAway = !entry.isCurrent)
-                entry.onSelect()
+                if (!entry.isCurrent) entry.onSelect()
             },
         )
     }
@@ -512,7 +518,7 @@ fun NavDrawerHost(
  * [DrawerSectionLabel] renders once immediately before it, without a second, separately-indexed
  * list.
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun DrawerPanel(
     entries: List<DrawerEntry>,
@@ -541,8 +547,8 @@ private fun DrawerPanel(
 
     // docs/15 §4: under the layer's gate, so a drawer opened from a page holding no focus still lands a row.
     val focusGate = LocalFocusGate.current
-    LaunchedEffect(isOpen) {
-        if (isOpen) {
+    LaunchedEffect(isOpen, entryFocusRequesters, focusedIndex == null) {
+        if (isOpen && focusedIndex == null) {
             val target = currentIndex.takeIf { it >= 0 } ?: 0
             requestFocusUntilSuccess(focusGate) {
                 entryFocusRequesters.getOrNull(target)?.requestFocus() ?: false
@@ -599,6 +605,8 @@ private fun DrawerPanel(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = drawerContentAlpha(open.value) }
+                    .focusProperties { exit = { if (isOpen) FocusRequester.Cancel else FocusRequester.Default } }
+                    .focusGroup()
                     // Scrollable: the Servers section can push the row count past what the panel holds.
                     .verticalScroll(rememberScrollState())
                     .padding(vertical = 24.dp, horizontal = 16.dp),

@@ -325,11 +325,11 @@ class DetailFormattingTest {
     }
 
     @Test
-    fun `a Series Replay pick or no pick resolves to None -- no rewatch pill is spec'd`() {
+    fun `a fully watched series offers Play again and an empty series has no play target`() {
         val series = testCard(itemType = "Series")
         val watched = testCard(id = "ep-1", itemType = "Episode", parentIndexNumber = 1, indexNumber = 1, played = true)
         assertEquals(
-            DetailFormatting.PrimaryAction.None,
+            DetailFormatting.PrimaryAction.Playable("Play again", "ep-1", hasProgress = false),
             DetailFormatting.resolvePrimaryAction(strings, series, testSeriesPlay(watched, kind = SeriesPlayKind.REPLAY)),
         )
         assertEquals(DetailFormatting.PrimaryAction.None, DetailFormatting.resolvePrimaryAction(strings, series, null))

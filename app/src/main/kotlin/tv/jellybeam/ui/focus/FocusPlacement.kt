@@ -7,6 +7,15 @@ import kotlinx.coroutines.delay
 private const val ATTEMPTS_PER_BURST = 3
 private const val RETRY_DELAY_MS = 100L
 
+/** Re-read a replaced action each frame and release ownership if the page lost its target. */
+internal suspend fun requestCurrentTarget(
+    focusGate: MutableState<Boolean>,
+    target: () -> FocusTarget?,
+): Boolean {
+    if (target() == null) return false
+    return requestFocusWithRetry(focusGate, attempts = 12) { target()?.requestFocus() == true }
+}
+
 /** `false` from `requestFocus()` means the target isn't eligible yet, not an exception. */
 internal fun tryRequestFocus(requestFocus: () -> Boolean): Boolean =
     try {

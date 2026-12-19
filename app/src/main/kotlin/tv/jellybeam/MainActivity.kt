@@ -857,6 +857,8 @@ private fun JellybeamRoot(
      * later, from a [SideEffect], once this is composed (see [pruneViewModelStores]).
      */
     fun navigate(newStack: NavBackStack) {
+        // An unchanged stack has no incoming placement to recover a cleared focus.
+        if (backStack == newStack) return
         // Focus is global to the Compose owner, not scoped to a retained layer. Evict the old
         // top synchronously so no key event routes to an invisible descendant before the new
         // top's restore runs.
@@ -1257,7 +1259,8 @@ private fun JellybeamRoot(
         modifier = Modifier
             .fillMaxSize()
             .background(JellybeamTheme.Notte)
-            .onFocusChanged { rootFocus.hasFocus = it.hasFocus },
+            .onFocusChanged { rootFocus.hasFocus = it.hasFocus }
+            .focusGroup(),
     ) {
         // `stack`, a stable local `val`, gives every branch below a smart-cast, non-null
         // instance -- `null` only during the first frame and during a Servers-section

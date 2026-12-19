@@ -209,7 +209,7 @@ object DetailFormatting {
      *
      * Series: labels the core's [seriesPlay] pick (docs/11 item 11, `pick_series_play`): Resume ->
      * `"Resume S{n} E{n}"` (plain `"Resume"` when either number is missing), NextUp -> `"Play"`;
-     * Replay or no target -> [PrimaryAction.None], the spec defines no "rewatch" pill.
+     * Replay uses the first playable episode. Only a missing target hides the pill.
      */
     fun resolvePrimaryAction(strings: UiStrings, card: Card, seriesPlay: SeriesPlayTarget?, now: Instant = Instant.now()): PrimaryAction =
         when (card.itemType) {
@@ -238,7 +238,7 @@ object DetailFormatting {
                 PrimaryAction.Playable(label, episode.id, hasProgress = true)
             }
             SeriesPlayKind.NEXT_UP -> PrimaryAction.Playable(strings.get(R.string.detail_play), episode.id, hasProgress = false)
-            SeriesPlayKind.REPLAY -> PrimaryAction.None
+            SeriesPlayKind.REPLAY -> PrimaryAction.Playable(strings.get(R.string.detail_play_again), episode.id, hasProgress = false)
         }
     }
 
@@ -329,8 +329,7 @@ object DetailFormatting {
 
     /**
      * docs/15 §5 initial season-chip preselection, matching the primary pill: the season of the
-     * core's Resume/NextUp [seriesPlay] pick; a Replay pick (fully watched: no "rewatch" target is
-     * spec'd) or a season not in [seasons] -> [defaultSeason]; no pick at all (no playable episode,
+     * core's Resume/NextUp [seriesPlay] pick; a Replay pick (fully watched) or a season not in [seasons] -> [defaultSeason]; no pick at all (no playable episode,
      * or the read failed) -> the first non-Specials season with unplayed episodes, else [defaultSeason].
      */
     fun resolveResumeSeason(seasons: List<Card>, seriesPlay: SeriesPlayTarget?): Card? {
