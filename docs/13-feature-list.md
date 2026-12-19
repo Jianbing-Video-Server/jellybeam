@@ -336,6 +336,12 @@ visible card (the first card, or where you left that shelf scrolled), not the
 card that happens to sit above or below. Both are hidden on API-key connections, which
 act as the key's owner rather than you.
 
+**Cloud originals** — MediaLinker tickets identify the provider across redirects,
+including physical Blu-ray ISO reads. Quark uses the configured chunk size and
+prefetch count, mobile uses sequential reads with URL renewal, and 115 uses
+ordinary direct playback. Legacy links fall back to known CDN hosts. A CDN
+that ignores Range requests switches to direct sequential reads.
+
 **Playback** — Direct Play by default, with an opt-in Quality setting
 (docs/18): Direct Play never transcodes and refuses a file the server would
 transcode; Auto Direct Plays whatever this TV can decode and transcodes only

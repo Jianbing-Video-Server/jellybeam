@@ -628,7 +628,7 @@ class PlayerHolder(
         // find and cancel an abandoned read's Call on close instead of paying OkHttp's ~100ms
         // drain -- every reopen (trailer seek, out-of-buffer skip) paid it.
         val pendingCall = ThreadLocal<Call?>()
-        val httpDataSourceFactory = OkHttpDataSource.Factory(TrackingCallFactory(httpClient, pendingCall))
+        val httpDataSourceFactory = OkHttpDataSource.Factory(TrackingCallFactory(httpClient.withTicketSource(), pendingCall))
         assOverlay = runCatching { AssOverlay() }
             .onFailure { Log.w(SEEK_LOG_TAG, "ASS overlay unavailable", it) }
             .getOrNull()

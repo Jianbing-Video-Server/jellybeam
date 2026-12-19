@@ -31,7 +31,11 @@ internal class QuarkRangeDataSource(
     private val prefetchCount: Int,
     private val calls: Call.Factory,
     private val registry: QuarkPrefetchRegistry,
+    private val inheritedSource: String? = null,
 ) : DataSource by upstream {
+    private class RangeUnsupported : IOException()
+    private var originalHeaders: Map<String, List<String>>? = null
+    override fun getResponseHeaders() = originalHeaders ?: upstream.responseHeaders
     private var cdn: Uri? = null
     private var mobileOrigin: DataSpec? = null
     private var renewAt = Long.MAX_VALUE
@@ -60,16 +64,20 @@ internal class QuarkRangeDataSource(
     override fun open(dataSpec: DataSpec): Long {
         val length = upstream.open(dataSpec)
         val resolved = upstream.uri ?: return length
-        mobile = resolved.host?.endsWith(".cmecloud.cn", ignoreCase = true) == true
-        if ((!mobile && (chunkSize <= 0 || resolved.host?.endsWith(".drive.quark.cn", ignoreCase = true) != true)) ||
+        val provider = inheritedSource ?: upstream.responseHeaders[SOURCE_HEADER]?.firstOrNull()
+        val policy = cloudReadPolicy(provider, resolved.host)
+        mobile = policy == CloudReadPolicy.MOBILE
+        if (policy == CloudReadPolicy.DIRECT || (!mobile && chunkSize <= 0) ||
             resolved.scheme != "https" ||
             dataSpec.httpMethod != DataSpec.HTTP_METHOD_GET || length <= 0 ||
             dataSpec.length != C.LENGTH_UNSET.toLong()) return length
 
+        originalHeaders = upstream.responseHeaders
+        Log.d(logTag, "CDN policy=$policy via=${if (provider == null) "host" else "ticket"} host=${resolved.host}")
         upstream.close()
         cdn = resolved
         mobileOrigin = dataSpec.takeIf { mobile && it.uri != resolved }
-        renewAt = mobileRenewAt(resolved)
+        renewAt = if (mobile) mobileRenewAt(resolved) else Long.MAX_VALUE
         if (mobile) Log.i(logTag, "Opened mobile stream; renewable=${mobileOrigin != null}")
         position = dataSpec.position
         end = Math.addExact(position, length)
@@ -92,15 +100,17 @@ internal class QuarkRangeDataSource(
         }
     }
 
-    private fun openRange(source: DataSource, target: Uri, start: Long, size: Long, total: Long, origin: DataSpec? = null) {
+    private fun openRange(exchange: RangeCall, target: Uri, start: Long, size: Long, total: Long, origin: DataSpec? = null) {
+        val source = exchange.source
         val spec = origin?.buildUpon()?.setPosition(start)?.setLength(size)?.build() ?: DataSpec.Builder().setUri(target).setPosition(start).setLength(size).build()
         source.open(spec)
         val actual = source.responseHeaders.entries.firstOrNull {
             it.key.equals("Content-Range", ignoreCase = true)
         }?.value?.firstOrNull()
         val host = source.uri?.host
-        if (actual != "bytes $start-${start + size - 1}/$total" ||
-            source.uri?.scheme != "https" || host?.endsWith(if (mobile) ".cmecloud.cn" else ".drive.quark.cn", ignoreCase = true) != true) {
+        if (source.uri?.scheme != "https" || host.isNullOrEmpty()) throw IOException("Invalid CDN redirect")
+        if (exchange.http.responseCode == 200) throw RangeUnsupported()
+        if (!validRange(exchange.http.responseCode, actual, start, size, total)) {
             throw IOException("Unexpected CDN byte range")
         }
         Log.d(logTag, "range host=$host start=$start length=$size prefetch=$aheadCount")
@@ -111,6 +121,7 @@ internal class QuarkRangeDataSource(
         private var call: Call? = null
         private var cancelled = false
         val source: DataSource
+        val http: OkHttpDataSource
 
         init {
             val pending = ThreadLocal<Call?>()
@@ -122,10 +133,8 @@ internal class QuarkRangeDataSource(
                     }
                 }
             }
-            source = CancelingDataSource(
-                OkHttpDataSource.Factory(TrackingCallFactory(factory, pending)).createDataSource(),
-                pending,
-            )
+            http = OkHttpDataSource.Factory(TrackingCallFactory(factory, pending)).createDataSource()
+            source = CancelingDataSource(http, pending)
             listeners.forEach(source::addTransferListener)
         }
 
@@ -150,7 +159,7 @@ internal class QuarkRangeDataSource(
             if (cancelled) return
             val source = exchange.source
             try {
-                openRange(source, target, start, size.toLong(), total)
+                openRange(exchange, target, start, size.toLong(), total)
                 buffer.fill { bytes, offset, length ->
                     source.read(bytes, offset, length).also { if (it > 0) payload(it) }
                 }
@@ -221,6 +230,16 @@ internal class QuarkRangeDataSource(
             } catch (e: IOException) {
                 if (synchronized(this) { retired } || Thread.currentThread().isInterrupted) throw e
                 if (synchronized(this) { generation == epoch }) {
+                    if (e is RangeUnsupported) {
+                        val target = checkNotNull(cdn)
+                        invalidate(retire = false)
+                        clearCurrent()
+                        cdn = null
+                        upstream.open(DataSpec.Builder().setUri(target).setPosition(position).build())
+                        if (upstream.uri?.scheme != "https") throw IOException("Invalid CDN redirect")
+                        Log.i(logTag, "CDN ignored Range, reading directly at byte $position")
+                        return upstream.read(buffer, offset, length)
+                    }
                     val forbidden = generateSequence<Throwable>(e) { it.cause }
                         .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
                         .any { it.responseCode == 403 }
@@ -253,7 +272,7 @@ internal class QuarkRangeDataSource(
             }
             foreground?.let {
                 val origin = mobileOrigin?.takeIf { rejected || System.currentTimeMillis() >= renewAt }
-                openRange(it.source, target, position, remaining, end, origin)
+                openRange(it, target, position, remaining, end, origin)
                 if (origin != null) {
                     val fresh = checkNotNull(it.source.uri)
                     cdn = fresh
@@ -288,6 +307,7 @@ internal class QuarkRangeDataSource(
         invalidate(retire = true)
         clearCurrent()
         cdn = null
+        originalHeaders = null
         mobileOrigin = null
         payload(0, flush = true)
         upstream.close()
@@ -295,7 +315,6 @@ internal class QuarkRangeDataSource(
 
     companion object {
         private fun mobileRenewAt(uri: Uri): Long {
-            if (uri.host?.endsWith(".cmecloud.cn", true) != true) return Long.MAX_VALUE
             val issued = uri.getQueryParameter("X-Amz-Date") ?: return Long.MAX_VALUE
             val seconds = uri.getQueryParameter("X-Amz-Expires")?.toLongOrNull()?.takeIf { it in 1..604800 } ?: return Long.MAX_VALUE
             val format = java.text.SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", java.util.Locale.US).apply {

@@ -60,7 +60,7 @@ internal class RuntimePreflight(private val context: Context, private val media:
         val registry = QuarkPrefetchRegistry()
         val chunk = QuarkRangeDataSource.size(context) * 1024L * 1024L
         val cache = BlurayIsoSessionCache()
-        val factory = OkHttpDataSource.Factory(media)
+        val factory = OkHttpDataSource.Factory(media.withTicketSource())
         val source = ProgressiveMediaSource.Factory {
             BlurayIsoDataSource(
                 { QuarkRangeDataSource(factory.createDataSource(), chunk, 0, media, registry) },

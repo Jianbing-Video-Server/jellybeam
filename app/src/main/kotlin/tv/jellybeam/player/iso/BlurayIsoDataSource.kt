@@ -14,6 +14,7 @@ import okhttp3.Call
 import okhttp3.Request
 import tv.jellybeam.player.CancelingDataSource
 import tv.jellybeam.player.QuarkPrefetchRegistry
+import tv.jellybeam.player.SOURCE_HEADER
 import tv.jellybeam.player.QuarkRangeDataSource
 import tv.jellybeam.player.TrackingCallFactory
 import java.io.EOFException
@@ -43,6 +44,7 @@ internal data class ResolvedBlurayIso(
     val m2tsExtents: List<UdfExtent>,
     val totalM2tsBytes: Long,
     val totalTsBytes: Long,
+    val ticketSource: String? = null,
 ) {
     /** PID -> ISO-639 language map built from the playlist's first play item's STN table. */
     fun streamLanguagesByPid(): Map<Int, String?> {
@@ -214,7 +216,7 @@ internal class BlurayIsoDataSource(
         safeClose(upstream)
 
         val resolved = try {
-            resolveBlurayIso(originalUrl, resolvedUri, totalIsoLength)
+            resolveBlurayIso(originalUrl, resolvedUri, totalIsoLength)?.copy(ticketSource = headers[SOURCE_HEADER]?.firstOrNull())
         } catch (e: InterruptedIOException) {
             throw e
         } catch (e: Exception) {
@@ -425,9 +427,9 @@ internal class BlurayIsoDataSource(
         var current = iso
         var retriedRefresh = false
         while (true) {
-            val reader = createPhysicalExtentReader()
+            val reader = createPhysicalExtentReader(current.ticketSource)
             // Pass LENGTH_UNSET so QuarkRangeDataSource activates its chunked prefetch loop on
-            // *.drive.quark.cn URLs while starting at the exact physical ISO byte offset.
+            // cloud URLs while starting at the exact physical ISO byte offset.
             val spec = DataSpec.Builder()
                 .setUri(current.resolvedCdnUri)
                 .setPosition(isoOffset)
@@ -451,7 +453,7 @@ internal class BlurayIsoDataSource(
         }
     }
 
-    private fun createPhysicalExtentReader(): DataSource {
+    private fun createPhysicalExtentReader(ticketSource: String?): DataSource {
         val pending = ThreadLocal<Call?>()
         val httpFactory = OkHttpDataSource.Factory(TrackingCallFactory(calls, pending))
         val canceling = CancelingDataSource(httpFactory.createDataSource(), pending)
@@ -461,6 +463,7 @@ internal class BlurayIsoDataSource(
             prefetchCount = prefetchCount,
             calls = calls,
             registry = registry,
+            inheritedSource = ticketSource,
         )
         for (listener in listeners) quark.addTransferListener(listener)
         return quark
