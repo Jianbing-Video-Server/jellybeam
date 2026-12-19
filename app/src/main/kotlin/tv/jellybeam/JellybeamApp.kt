@@ -238,7 +238,7 @@ object AppGraph {
         val deviceCapsReady = CompletableDeferred<Unit>()
         remoteControl = RemoteControlBridge(appContext)
         gateway = RealCoreGateway(coreDeferred, processScope, deviceCapsReady, remoteControl = remoteControl,
-            runtimePreflight = tv.jellybeam.player.RuntimePreflight(appContext, httpClient))
+            runtimePreflight = tv.jellybeam.player.RuntimePreflight(httpClient))
         launchWarmup = LaunchWarmup(gateway, processScope)
 
         // Coil's ImageLoader is otherwise built lazily on the main thread by the first card

@@ -740,7 +740,19 @@ class PlaybackViewModel internal constructor(
         if (first != null && !final) return first
         val request = MeasuredRuntime.request(plan, playerHolder.durationTicks()) ?: return first
         return reportScope.async {
-            if (first?.await() == true) true else MeasuredRuntime.send(request)
+            if (first?.await() == true) return@async true
+            repeat(3) { attempt ->
+                if (attempt > 0) delay(500L * attempt)
+                if (MeasuredRuntime.send(request)) {
+                    try {
+                        gateway.runtimeSaved(plan.playSessionId)
+                        android.util.Log.i("CloudRuntime", "Duration saved; reporting enabled")
+                        return@async true
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: CoreException) { return@async false }
+                }
+            }
+            false
         }.also { runtimeReport = it }
     }
 
@@ -1618,7 +1630,6 @@ class PlaybackViewModel internal constructor(
         // noticed, so it must run inside NonCancellable and its plan go through
         // adoptPlan (an owner cleared meanwhile has already retired the request).
         val startup = try {
-            gateway.prepareMeasuredRuntime(itemId, tracks?.mediaSourceId, request.accountEpoch)
             if (currentRequest != request || !ownershipOpen(request)) return
             withContext(NonCancellable) {
                 // The settings read is independent of playback negotiation;

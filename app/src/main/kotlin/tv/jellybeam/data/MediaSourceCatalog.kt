@@ -262,6 +262,12 @@ internal class MediaSourceRepository {
             result
         }
 
+    suspend fun knownCloud(epoch: ULong, id: String): Boolean = lock.withLock {
+        cachedEpoch == epoch && catalogs.values.any { (_, catalog) ->
+            catalog.sources(id).any { it.isCloud && mirrorItemId(it.itemId) == mirrorItemId(id) }
+        }
+    }
+
     suspend fun unavailable(auth: ImageUrlPrefix, sources: List<MediaFileSource>): Set<String> = coroutineScope {
         if (sources.size < 2) return@coroutineScope emptySet()
         sources.filter { it.isCloud }.distinctBy { it.itemId }.map { source ->
@@ -270,11 +276,16 @@ internal class MediaSourceRepository {
                 val req = request(auth, listOf("Videos", id, "stream"), mapOf(
                     "static" to "true", "mediaSourceId" to id, "ApiKey" to auth.token,
                 )).newBuilder().head().build()
-                try {
-                    client.newCall(req).execute().use { response ->
-                        id.takeIf { response.code in setOf(404, 410) || response.code in 500..599 }
-                    }
-                } catch (_: IOException) { null }
+                for (attempt in 0..2) {
+                    val code = try {
+                        client.newCall(req).execute().use { it.code }
+                    } catch (_: IOException) { null }
+                    if (code == 404 || code == 410) return@async id
+                    if (code != null && !tv.jellybeam.player.retryLookup(code)) return@async null
+                    if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
+                    else if (code != null && code >= 500) return@async id
+                }
+                null
             }
         }.awaitAll().filterNotNull().toSet()
     }

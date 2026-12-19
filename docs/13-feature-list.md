@@ -1,6 +1,8 @@
 # Jellybeam TV — feature list
 
-The Android TV launcher displays JellyBeam. In the detail-page navigation drawer, the focused row changes fill and text in place while the selected destination retains its dot.
+The Android TV launcher displays JellyBeam. In the detail-page navigation drawer, the focused row changes fill and text in place while the selected destination retains its dot. Focus stays in the drawer until Right, Back or a selection closes it. If a page has no focusable content below the top bar, a second Back follows normal navigation.
+
+Fully watched series offer Play again. Movie and episode pages briefly wait for source availability before placing focus on Play or Resume, with a menu fallback for slower connections.
 
 ## Shipped
 
@@ -1005,7 +1007,7 @@ public display.)*
 Transcoding-by-default, silent/unattended app installation,
 About-window physics.
 
-When NetDiskDirect identifies the selected cloud movie or episode as missing its runtime, the TV reads its media timeline and waits for the server to save the duration before starting the playback reporting session. Leaving during that probe does not count as a play. Once playback starts, Jellyfin applies its configured resume and completion thresholds.
+A cloud movie or episode without a runtime starts directly on the TV. The active player supplies the duration to NetDiskDirect in the background. The selected item's reporting session opens only after the server accepts the duration. Exiting waits off the UI thread for a pending write. Without a confirmed duration the session sends no progress. Jellyfin's normal resume and completion thresholds apply. Static video lookups retry transient failures twice.
 
 Playback settings include a discrete Quark CDN read-size slider (Off, 2, 4, 8, 16, 32, 50, 64, 100, 128, 200 or 256 MiB). The default and the replacement for the old 1 MiB setting are 2 MiB. With a read size selected, choose 0–4 chunks to prefetch. Zero (the default) reads sequentially. Both settings apply when opening a Quark stream. China Mobile Cloud originals use separate, sequential 4 MiB HTTP ranges, with bounded retries at the next unread byte after a premature end of response. Signed China Mobile links renew through the original playback route before expiry or once on HTTP 403; the next validated byte range resumes at the first unread byte.
 

@@ -408,7 +408,7 @@ interface CoreGateway {
     /** Whether the launch restore has returned, without suspending. */
     fun accountRestoredNow(): Boolean
 
-    suspend fun prepareMeasuredRuntime(itemId: String, mediaSourceId: String?, epoch: ULong) {}
+    suspend fun runtimeSaved(session: String) {}
 
     /** Negotiates playback for [itemId] and starts a fresh reporting session. Direct Play only
      * (CLAUDE.md hard rule): throws [CoreException.WouldTranscode] instead of returning a plan.
@@ -1323,18 +1323,31 @@ internal class RealCoreGateway(
         }
     }
 
-    override suspend fun prepareMeasuredRuntime(itemId: String, mediaSourceId: String?, epoch: ULong) {
-        val probe = runtimePreflight ?: return
-        if (mediaSourceId != null && mirrorItemId(mediaSourceId) != mirrorItemId(itemId)) return
+    // A cloud stream may be playing before Rust is allowed to send Playing.
+    private class PendingRuntime(val start: () -> PlaybackPlan) {
+        @Volatile var nativeId: String? = null
+    }
+    private val pendingRuntime = java.util.concurrent.ConcurrentHashMap<String, PendingRuntime>()
+
+    override suspend fun runtimeSaved(session: String) {
+        val pending = pendingRuntime[session] ?: return
         withContext(Dispatchers.IO) {
-            val auth = core.await().imageUrlPrefix() ?: return@withContext
-            if (auth.epoch != epoch) throw CoreException.AccountChanged()
-            try {
-                probe.prepare(auth, itemId)
-            } catch (e: java.io.IOException) {
-                throw CoreException.Api("Could not verify media duration: ${e.message}")
+            synchronized(pending) {
+                if (pendingRuntime[session] === pending && pending.nativeId == null) {
+                    pending.nativeId = pending.start().playSessionId
+                }
             }
         }
+    }
+
+    private fun reportingId(id: String): String? {
+        val pending = pendingRuntime[id] ?: return id
+        return pending.nativeId
+    }
+
+    private fun finishReporting(id: String): String? {
+        val pending = pendingRuntime.remove(id) ?: return id
+        return synchronized(pending) { pending.nativeId }
     }
 
     override suspend fun preparePlayback(
@@ -1348,7 +1361,23 @@ internal class RealCoreGateway(
         withContext(Dispatchers.IO) {
             PerfLog.timed("gateway.preparePlayback.total") {
                 deviceCapsReady?.await()
-                PerfLog.timed("ffi.preparePlayback") { core.await().preparePlayback(itemId, startFromBeginning, request, mediaSourceId, audioStreamIndex, subtitleStreamIndex) }
+                val engine = core.await()
+                val auth = if (runtimePreflight != null &&
+                    (mediaSourceId == null || mirrorItemId(mediaSourceId) == mirrorItemId(itemId))
+                ) engine.imageUrlPrefix() else null
+                if (auth != null && auth.epoch != request.accountEpoch) throw CoreException.AccountChanged()
+                val early = auth?.let {
+                    runtimePreflight?.directPlan(it, itemId, startFromBeginning,
+                        knownCloud = { mediaSources.knownCloud(request.accountEpoch, itemId) },
+                    ) { engine.cardById(itemId) }
+                }
+                val start = {
+                    engine.preparePlayback(itemId, startFromBeginning, request, mediaSourceId, audioStreamIndex, subtitleStreamIndex)
+                }
+                if (early != null) {
+                    pendingRuntime[early.playSessionId] = PendingRuntime(start)
+                    early
+                } else PerfLog.timed("ffi.preparePlayback") { start() }
             }
         }
 
@@ -1414,22 +1443,22 @@ internal class RealCoreGateway(
         ffi("ffi.resetStillWatching") { resetStillWatching(nowMs) }
 
     override suspend fun reportPosition(playSessionId: String, ticks: Long) =
-        ffi("ffi.reportPosition") { reportPosition(playSessionId, ticks) }
+        ffi("ffi.reportPosition") { reportPosition(reportingId(playSessionId) ?: return@ffi Unit, ticks) }
 
     override suspend fun reportPaused(playSessionId: String, paused: Boolean) =
-        ffi("ffi.reportPaused") { reportPaused(playSessionId, paused) }
+        ffi("ffi.reportPaused") { reportPaused(reportingId(playSessionId) ?: return@ffi Unit, paused) }
 
     override suspend fun reportNow(playSessionId: String, ticks: Long, facts: ReportFactsFfi) =
-        ffi("ffi.reportNow") { reportNow(playSessionId, ticks, facts) }
+        ffi("ffi.reportNow") { reportNow(reportingId(playSessionId) ?: return@ffi Unit, ticks, facts) }
 
     override suspend fun reportFacts(playSessionId: String, facts: ReportFactsFfi) =
-        ffi("ffi.reportFacts") { reportFacts(playSessionId, facts) }
+        ffi("ffi.reportFacts") { reportFacts(reportingId(playSessionId) ?: return@ffi Unit, facts) }
 
     override suspend fun stopPlayback(playSessionId: String, positionTicks: Long) =
-        ffi("ffi.stopPlayback") { stopPlayback(playSessionId, positionTicks) }
+        ffi("ffi.stopPlayback") { stopPlayback(finishReporting(playSessionId) ?: return@ffi Unit, positionTicks) }
 
     override suspend fun abandonPlayback(playSessionId: String) =
-        ffi("ffi.abandonPlayback") { abandonPlayback(playSessionId) }
+        ffi("ffi.abandonPlayback") { abandonPlayback(finishReporting(playSessionId) ?: return@ffi Unit) }
 
     override suspend fun prepareAudioQueue(itemIds: List<String>, accountEpoch: ULong): List<AudioTrackPlan> =
         ffi("ffi.prepareAudioQueue") { prepareAudioQueue(itemIds, accountEpoch) }
