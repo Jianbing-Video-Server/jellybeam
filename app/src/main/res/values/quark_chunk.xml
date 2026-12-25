@@ -3,7 +3,7 @@
     <string name="quark_chunk_description">Press left or right to change the request size. Applies on next playback.</string>
     <string name="quark_chunk_off">0 (Off)</string>
     <string name="quark_prefetch_label">Quark CDN prefetch</string>
-    <string name="quark_prefetch_description">Maximum parallel requests with Quark read size enabled. A bounded cache refills independently. Applies on next playback.</string>
+    <string name="quark_prefetch_description">Number of simultaneous body readers. Zero reads sequentially and suspends Early GET. Applies on next playback.</string>
     <string name="quark_prefetch_off">0 (Off)</string>
     <string name="quark_adaptive">Auto 2–4 MiB</string>
     <string name="quark_hedge">Quark request scheduling</string>
@@ -13,5 +13,6 @@
     <string name="quark_observe">Observe</string>
     <string name="quark_deadline">Deadline</string>
     <string name="quark_smart">Smart</string>
-    <string name="quark_overlap">Early GET · prefetch 2</string>
+    <string name="quark_overlap">Quark Early GET</string>
+    <string name="quark_overlap_desc">Opens one extra request while downloading. Requires fixed 4 MiB, prefetch 1–4 and scheduling Off. Applies on next playback.</string>
 </resources>

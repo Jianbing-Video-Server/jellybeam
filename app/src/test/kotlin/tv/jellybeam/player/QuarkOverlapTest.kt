@@ -17,17 +17,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuarkOverlapTest {
-    private class Fixture(budget: Int = 16, enabled: Boolean = true) : AutoCloseable {
+    private class Fixture(budget: Int = 16, enabled: Boolean = true, workers: Int = 2) : AutoCloseable {
         val pending = LinkedBlockingQueue<Runnable>()
-        private val pool = Executors.newFixedThreadPool(3)
-        val bodies = List(4) { CountDownLatch(1) }
-        val release = List(4) { CountDownLatch(1) }
-        val headers = List(4) { CountDownLatch(1) }
+        private val pool = Executors.newFixedThreadPool(workers + 1)
+        val bodies = List(maxOf(workers + 1, 4)) { CountDownLatch(1) }
+        val release = List(maxOf(workers + 1, 4)) { CountDownLatch(1) }
+        val headers = List(maxOf(workers + 1, 4)) { CountDownLatch(1) }
         val cancelled = CountDownLatch(3)
         val first = AtomicReference<QuarkReadAhead.Request>()
         val thirdError = AtomicReference<IOException>()
         var failFirst = false
-        val queue: QuarkReadAhead = QuarkReadAhead(0, 15, 4, 2, budget, Executor { pending.add(it) }) { start, _, buffer ->
+        val queue: QuarkReadAhead = QuarkReadAhead(0, maxOf(15L, workers * 4L + 3), 4, workers, budget, Executor { pending.add(it) }) { start, _, buffer ->
             request((start / 4).toInt(), buffer)
         }
 
@@ -83,6 +83,23 @@ class QuarkOverlapTest {
             release.forEach { it.countDown() }
             pool.shutdownNow()
             assertTrue(pool.awaitTermination(2, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test(timeout = 8000)
+    fun oneExtraHeaderAtEverySupportedConcurrency() {
+        for (n in 1..4) {
+            Fixture(budget = 24, workers = n).use { f ->
+                repeat(n) { f.launch() }
+                repeat(n) { assertTrue(f.bodies[it].await(1, TimeUnit.SECONDS)) }
+                assertTrue(f.queue.requestOverlap(f.first.get()))
+                f.launch()
+                assertTrue(f.headers[n].await(1, TimeUnit.SECONDS))
+                assertFalse(f.bodies[n].await(80, TimeUnit.MILLISECONDS))
+                assertEquals(n + 1, f.queue.activeCount())
+                f.release[0].countDown()
+                assertTrue(f.bodies[n].await(1, TimeUnit.SECONDS))
+            }
         }
     }
 

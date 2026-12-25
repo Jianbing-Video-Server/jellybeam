@@ -129,6 +129,7 @@ internal class BlurayIsoDataSource(
     private val sessionCache: BlurayIsoSessionCache,
     private val adaptive: Boolean = false,
     private val hedge: Int = 0,
+    private val earlyGet: Boolean = false,
     private val onPlaylistResolved: ((MplsPlaylist) -> Unit)? = null,
 ) : DataSource {
     private val listeners = mutableListOf<TransferListener>()
@@ -467,6 +468,7 @@ internal class BlurayIsoDataSource(
             registry = registry,
             inheritedSource = ticketSource,
             hedge = hedge,
+            earlyGet = earlyGet,
             adaptive = adaptive,
         )
         for (listener in listeners) quark.addTransferListener(listener)

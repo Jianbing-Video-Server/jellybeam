@@ -29,6 +29,7 @@ import tv.jellybeam.JellybeamTheme
 import tv.jellybeam.R
 import tv.jellybeam.TvDesign
 import tv.jellybeam.diag.DiagStatus
+import tv.jellybeam.player.QuarkOverlap
 import tv.jellybeam.player.QuarkRangeDataSource
 import tv.jellybeam.player.pipController
 import tv.jellybeam.player.subtitleColorArgb
@@ -317,12 +318,24 @@ internal fun PlaybackSectionContent(state: SettingsUiState, viewModel: SettingsV
             },
             chipLabel = { if (it == 0) stringResource(R.string.quark_prefetch_off) else it.toString() },
         )
-        var hedge by remember { mutableStateOf(QuarkRangeDataSource.hedgeMode(context)) }
+        val initial = remember { QuarkRangeDataSource.scheduling(context) }
+        var hedge by remember { mutableStateOf(initial.mode) }
+        var earlyGet by remember { mutableStateOf(initial.early) }
+        ToggleRow(
+            label = stringResource(R.string.quark_overlap),
+            description = stringResource(R.string.quark_overlap_desc),
+            key = "playback/quark_early_get",
+            value = earlyGet,
+            onToggle = {
+                earlyGet = !earlyGet
+                QuarkRangeDataSource.prefs(context).edit().putBoolean(QuarkOverlap.KEY, earlyGet).apply()
+            },
+        )
         PresetChipRow(
             label = stringResource(R.string.quark_hedge),
             description = stringResource(R.string.quark_hedge_desc),
             key = "playback/quark_hedge",
-            options = remember { listOf(0, 1, 2, 3, 4, 5, 6) },
+            options = remember { listOf(0, 1, 2, 3, 4, 5) },
             selected = hedge,
             onSelect = {
                 hedge = it
@@ -334,7 +347,6 @@ internal fun PlaybackSectionContent(state: SettingsUiState, viewModel: SettingsV
                 3 -> R.string.quark_observe
                 4 -> R.string.quark_deadline
                 5 -> R.string.quark_smart
-                6 -> R.string.quark_overlap
                 else -> R.string.quark_chunk_off
             }) },
         )

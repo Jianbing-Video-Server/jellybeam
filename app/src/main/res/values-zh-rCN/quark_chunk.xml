@@ -1,6 +1,6 @@
 <resources>
     <string name="quark_prefetch_label">夸克 CDN 预取</string>
-    <string name="quark_prefetch_description">启用夸克分块读取后，同时下载的最大请求数。缓存按余量自动补充，下次播放生效。</string>
+    <string name="quark_prefetch_description">同时读取响应正文的数量。设为 0 时顺序读取，暂停提前派发。下次播放生效。</string>
     <string name="quark_prefetch_off">0（关闭）</string>
     <string name="quark_adaptive">自适应 2–4 MiB</string>
     <string name="quark_hedge">夸克请求调度</string>
@@ -10,5 +10,6 @@
     <string name="quark_observe">仅监测</string>
     <string name="quark_deadline">按时限调度</string>
     <string name="quark_smart">智能</string>
-    <string name="quark_overlap">提前派发 · 预取 2</string>
+    <string name="quark_overlap">夸克提前派发（Early GET）</string>
+    <string name="quark_overlap_desc">下载时提前打开下一个请求。固定 4 MiB、预取 1–4 且请求调度关闭时生效。下次播放应用。</string>
 </resources>

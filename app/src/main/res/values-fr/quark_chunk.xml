@@ -3,7 +3,7 @@
     <string name="quark_chunk_description">Utilisez les flèches gauche et droite pour régler la taille. Le réglage prend effet à la prochaine lecture.</string>
     <string name="quark_chunk_off">0 (désactivé)</string>
     <string name="quark_prefetch_label">Préchargement du CDN Quark</string>
-    <string name="quark_prefetch_description">Nombre maximal de requêtes simultanées pour les blocs Quark. Le cache limité se remplit indépendamment dès la prochaine lecture.</string>
+    <string name="quark_prefetch_description">Nombre de lectures simultanées. Zéro suspend Early GET et active la lecture séquentielle. Prochaine lecture.</string>
     <string name="quark_prefetch_off">0 (désactivé)</string>
     <string name="quark_adaptive">Auto 2–4 Mio</string>
     <string name="quark_hedge">Ordonnancement Quark</string>
@@ -13,5 +13,6 @@
     <string name="quark_observe">Observation</string>
     <string name="quark_deadline">Échéance</string>
     <string name="quark_smart">Auto</string>
-    <string name="quark_overlap">Anticiper · préchargement 2</string>
+    <string name="quark_overlap">Quark Early GET</string>
+    <string name="quark_overlap_desc">Anticipe une requête avec des blocs fixes de 4 Mio, un préchargement de 1 à 4 et un ordonnancement désactivé. Prochaine lecture.</string>
 </resources>

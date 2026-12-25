@@ -650,7 +650,7 @@ class PlayerHolder(
                     val adaptive = mode == QuarkRangeDataSource.ADAPTIVE
                     val chunkBytes = (if (adaptive) 4 else mode) * 1024L * 1024L
                     val prefetch = QuarkRangeDataSource.prefetchCount(appContext)
-                    val hedge = QuarkRangeDataSource.hedgeMode(appContext)
+                    val scheduling = QuarkRangeDataSource.scheduling(appContext)
                     BlurayIsoDataSource(
                         upstreamFactory = {
                             QuarkRangeDataSource(
@@ -660,7 +660,8 @@ class PlayerHolder(
                                 httpClient,
                                 quarkPrefetch,
                                 adaptive = adaptive,
-                                hedge = hedge,
+                                hedge = scheduling.mode,
+                                earlyGet = scheduling.early,
                             )
                         },
                         calls = httpClient,
@@ -668,7 +669,8 @@ class PlayerHolder(
                         prefetchCount = prefetch,
                         registry = quarkPrefetch,
                         sessionCache = blurayIsoCache,
-                        hedge = hedge,
+                        hedge = scheduling.mode,
+                        earlyGet = scheduling.early,
                         adaptive = adaptive,
                     )
                 }

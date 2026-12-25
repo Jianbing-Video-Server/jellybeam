@@ -43,6 +43,7 @@ internal class QuarkRangeDataSource(
     private val inheritedSource: String? = null,
     private val adaptive: Boolean = false,
     private val hedge: Int = 0,
+    private val earlyGet: Boolean = false,
 ) : DataSource by upstream {
     // One trace per exchange, with no signed URLs or headers in the diagnostic output.
     private class RangeTrace {
@@ -444,19 +445,19 @@ internal class QuarkRangeDataSource(
             Log.d(TAG, "done=$start bytes=$size us=$us Bps=${size * 1_000_000L / us}")
         }
 
-        // Start one more GET near the tail. Only the first two slots may consume response bodies.
+        // Start one more GET near the tail. The configured worker count still limits body readers.
         private fun fillOverlapping(owner: QuarkReadAhead) {
             owner.awaitBody(this)
             val bodyStart = System.nanoTime()
             Log.d(TAG, "body=$start gateUs=${(bodyStart - openedNs) / 1000}")
             var written = 0
-            var checkAt = size - QuarkOverlap.MAX_LEAD
+            var checkAt = size - owner.maxLeadBytes
             buffer.fill { data, off, n ->
                 val count = receive(exchange, data, off, n)
                 if (count > 0) {
                     written += count
                     if (written >= checkAt && written < size) {
-                        val lead = QuarkOverlap.leadBytes(written, System.nanoTime() - bodyStart)
+                        val lead = owner.leadBytes(written, bodyStart)
                         if (size - written <= lead && owner.requestOverlap(this)) {
                             Log.d(TAG, "advance=$start left=${size - written}")
                             checkAt = Int.MAX_VALUE
@@ -569,8 +570,8 @@ internal class QuarkRangeDataSource(
         val policy = if (smart != null || (eligible && hedge in 3..4)) QuarkDeadline() else null
         deadlinePolicy = policy
         stats = counters
-        Log.d(TAG, "plan mode=$hedge hedge=${counters.enabled} adaptive=$adaptive block=$blockSize workers=$workers budget=$budget")
-        val early = QuarkOverlap.enabled(eligible, workers, hedge)
+        val early = QuarkOverlap.enabled(eligible, workers, hedge, earlyGet) && budget / (workers + 1) >= blockSize
+        Log.d(TAG, "plan mode=$hedge early=$early hedge=${counters.enabled} adaptive=$adaptive block=$blockSize workers=$workers budget=$budget")
         lateinit var scheduler: QuarkReadAhead
         scheduler = QuarkReadAhead(position, total, blockSize.toInt(), workers, budget, pool, registry.pages, feedback) { start, size, buffer ->
             Fetch(start, size, target, total, buffer, counters, smart, if (early) scheduler else null)
@@ -747,8 +748,13 @@ internal class QuarkRangeDataSource(
         private val timer by lazy {
             Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "Quark-rescue").apply { isDaemon = true } }
         }
-        fun hedgeMode(context: Context) = prefs(context).run {
-            getInt("hedge_mode", if (getBoolean("hedge", false)) 1 else 0).coerceIn(0, QuarkOverlap.MODE)
+        fun scheduling(context: Context) = prefs(context).run {
+            val mode = getInt("hedge_mode", if (getBoolean("hedge", false)) 1 else 0)
+            val settings = QuarkOverlap.settings(mode, if (contains(QuarkOverlap.KEY)) getBoolean(QuarkOverlap.KEY, false) else null)
+            if (mode != settings.mode) {
+                edit().putInt("hedge_mode", settings.mode).putBoolean(QuarkOverlap.KEY, settings.early).apply()
+            }
+            settings
         }
         val sizes = listOf(0, 2, ADAPTIVE, 4, 8, 16, 32, 50, 64, 100, 128, 200, 256)
         fun prefs(context: Context) = context.getSharedPreferences("quark_playback", Context.MODE_PRIVATE)

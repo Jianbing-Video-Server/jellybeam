@@ -55,6 +55,7 @@ internal class QuarkReadAhead(
     private var failure: IOException? = null
     private var pumping = false
     private var overlap = false
+    private var adaptiveLead: QuarkAdaptiveLead? = null
     private var earlyOpens = 0L
     private var bodyWaitNs = 0L
 
@@ -63,25 +64,48 @@ internal class QuarkReadAhead(
         var request: Request? = null
         var consumed = false
         var dispatchedNext = false
+        val reservedNs = if (adaptiveLead != null) System.nanoTime() else 0L
         var bodyStarted = false
+        var bodyStartNs = 0L
+        var appliedLeadMs = 0
     }
 
     fun enableOverlap() = synchronized(monitor) {
         check(!started)
-        overlap = workers == 2 && playableMs == null && window == blockSize
+        overlap = workers in 1..4 && playableMs == null && window == blockSize
+        if (overlap && workers == 2 && blockSize == 4 * 1024 * 1024) adaptiveLead = QuarkAdaptiveLead()
+    }
+
+    val maxLeadBytes: Int
+        get() = if (adaptiveLead != null) QuarkAdaptiveLead.MAX_LEAD else QuarkOverlap.MAX_LEAD
+
+    fun leadBytes(read: Int, bodyStartNs: Long): Int {
+        val now = System.nanoTime()
+        val policy = adaptiveLead ?: return QuarkOverlap.leadBytes(read, now - bodyStartNs)
+        return synchronized(monitor) { policy.leadBytes(read, now - bodyStartNs, now) }
+    }
+
+    // Count only the prefix that can be read without waiting for a missing range.
+    private fun contiguousEnd(): Long {
+        for (slot in queue) {
+            val published = slot.buffer.publishedBytes()
+            if (published < slot.size) return slot.start + published
+        }
+        return next
     }
 
     /** Allow one more HTTP open, reserving its full window before leaving the queue lock. */
     fun requestOverlap(request: Request): Boolean {
         val nextSlot = synchronized(monitor) {
-            if (!overlap || workers != 2 || cancelled || failure != null || pumping || helping ||
+            if (!overlap || cancelled || failure != null || pumping || helping ||
                 active.size != workers || next == end || deadlineState != "UNKNOWN"
             ) return false
             val trigger = active.firstOrNull { it.request === request } ?: return false
-            if (trigger.consumed || trigger.dispatchedNext) return false
+            if (!trigger.bodyStarted || trigger.consumed || trigger.dispatchedNext) return false
             val size = minOf(blockSize.toLong(), end - next).toInt()
             if (size > highWater - reserved) return false
             trigger.dispatchedNext = true
+            adaptiveLead?.let { trigger.appliedLeadMs = it.effectiveLeadMs }
             earlyOpens++
             reserveSlot(size, size)
         }
@@ -95,10 +119,16 @@ internal class QuarkReadAhead(
             if (!overlap) return
             if (cancelled) throw InterruptedIOException("Quark read cancelled")
             val slot = active.firstOrNull { it.request === request } ?: throw IOException("Inactive Quark request")
+            val arrival = System.nanoTime()
             while (true) {
                 if (cancelled) throw InterruptedIOException("Quark read cancelled")
                 failure?.let { throw it }
                 if (active.count { it.start < slot.start } < workers) {
+                    adaptiveLead?.let {
+                        val now = System.nanoTime()
+                        slot.bodyStartNs = now
+                        it.onBody(arrival - slot.reservedNs, now - arrival, now, contiguousEnd())
+                    }
                     slot.bodyStarted = true
                     return
                 }
@@ -263,6 +293,10 @@ internal class QuarkReadAhead(
 
     private fun finish(slot: Slot, error: IOException?) {
         synchronized(monitor) {
+            if (slot.bodyStarted && !cancelled && error == null) adaptiveLead?.let {
+                val now = System.nanoTime()
+                it.onFinish(now, now - slot.bodyStartNs, slot.appliedLeadMs.takeIf { lead -> lead > 0 } ?: it.effectiveLeadMs)
+            }
             slot.request = null
             active.remove(slot)
             if (slot.consumed || cancelled) {
@@ -424,6 +458,7 @@ internal class QuarkReadAhead(
             "contiguous=$contiguous readBytes=${position - origin} waitUs=${waitNs / 1000} copyUs=${copyNs / 1000} " +
             "adaptive=${playableMs != null} urgent=$urgent leadHolds=$leadHolds " +
             "deadlineHolds=$deadlineHolds deadlineSplits=$deadlineSplits" +
-            if (overlap) " bodies=${active.count { it.bodyStarted }} earlyOpens=$earlyOpens bodyWaitUs=${bodyWaitNs / 1000}" else ""
+            if (overlap) " bodies=${active.count { it.bodyStarted }} earlyOpens=$earlyOpens bodyWaitUs=${bodyWaitNs / 1000}" +
+                (adaptiveLead?.let { " " + it.snapshot() } ?: "") else ""
     }
 }
