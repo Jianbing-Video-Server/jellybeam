@@ -3,6 +3,11 @@
     <string name="quark_chunk_description">Utilisez les flèches gauche et droite pour régler la taille. Le réglage prend effet à la prochaine lecture.</string>
     <string name="quark_chunk_off">0 (désactivé)</string>
     <string name="quark_prefetch_label">Préchargement du CDN Quark</string>
-    <string name="quark_prefetch_description">Nombre de blocs à charger en avance quand une taille de lecture est sélectionnée. Appliqué à la prochaine lecture.</string>
+    <string name="quark_prefetch_description">Nombre maximal de requêtes simultanées pour les blocs Quark. Le cache limité se remplit indépendamment dès la prochaine lecture.</string>
     <string name="quark_prefetch_off">0 (désactivé)</string>
+    <string name="quark_adaptive">Auto 2–4 Mio</string>
+    <string name="quark_hedge">Requête de secours Quark</string>
+    <string name="quark_hedge_desc">Avec préchargement et blocs fixes de 4 Mio, relancer les blocs lents en parallèle. Peut consommer plus de données. Dès la prochaine lecture.</string>
+    <string name="quark_classic">Classique</string>
+    <string name="quark_predictive">Prédictif</string>
 </resources>

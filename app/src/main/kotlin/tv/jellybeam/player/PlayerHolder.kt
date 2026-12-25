@@ -17,7 +17,6 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -163,6 +162,7 @@ interface PlaybackPlayer {
      * OSD progress bar's buffered fill.
      */
     fun bufferedPositionTicks(): Long
+    fun quarkBuffering(): Boolean = false
 
     /**
      * `true` when the player intends to play as soon as able (`getPlayWhenReady`). Distinct from
@@ -427,7 +427,6 @@ class PlayerHolder(
     /** docs/18 §7: the current transcode load's gate (null on Direct Play); each load's data sources hold their own,
      * so a late segment of an earlier load or plan never counts toward this one. Main-thread writes only, in [load]. */
     private var itemGate: OutOfMediaGate? = null
-    private val quarkPrefetch = QuarkPrefetchRegistry()
     private val blurayIsoCache = BlurayIsoSessionCache()
 
     /** Serializes [seekBy]'s `player.seekTo` calls; main-thread only like every field here that
@@ -463,6 +462,9 @@ class PlayerHolder(
         /* trimOnReset = */ true,
         C.DEFAULT_BUFFER_SEGMENT_SIZE,
     )
+    private val quarkPrefetch = QuarkPrefetchRegistry(MediaPages(playbackAllocator))
+
+    override fun quarkBuffering() = quarkPrefetch.active()
 
     /**
      * Backing value for [JellybeamRenderersFactory]'s `tolerateMislabeledLevels` supplier. [player] is
@@ -644,8 +646,11 @@ class PlayerHolder(
             )
                 .setSubtitleParserFactory(AssAwareSubtitleParserFactory())
                 .setDataSourceFactory {
-                    val chunkBytes = QuarkRangeDataSource.size(appContext) * 1024L * 1024L
+                    val mode = QuarkRangeDataSource.size(appContext)
+                    val adaptive = mode == QuarkRangeDataSource.ADAPTIVE
+                    val chunkBytes = (if (adaptive) 4 else mode) * 1024L * 1024L
                     val prefetch = QuarkRangeDataSource.prefetchCount(appContext)
+                    val hedge = QuarkRangeDataSource.hedgeMode(appContext)
                     BlurayIsoDataSource(
                         upstreamFactory = {
                             QuarkRangeDataSource(
@@ -654,6 +659,8 @@ class PlayerHolder(
                                 prefetch,
                                 httpClient,
                                 quarkPrefetch,
+                                adaptive = adaptive,
+                                hedge = hedge,
                             )
                         },
                         calls = httpClient,
@@ -661,6 +668,8 @@ class PlayerHolder(
                         prefetchCount = prefetch,
                         registry = quarkPrefetch,
                         sessionCache = blurayIsoCache,
+                        hedge = hedge,
+                        adaptive = adaptive,
                     )
                 }
                 // Media3's DefaultLoadErrorHandlingPolicy gives up after ~3 fast retries, not enough to
@@ -672,24 +681,10 @@ class PlayerHolder(
         // LAN speed; lowering it (and bufferForPlaybackAfterRebufferMs) cuts that. minBufferMs/
         // maxBufferMs are widened to ride out an observed Wi-Fi stall (15s floor, 60s ceiling).
         // setTargetBufferBytes is a soft heap target: time is prioritized over it.
-        val loadControl = DefaultLoadControl.Builder()
-            .setAllocator(playbackAllocator)
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 60_000,
-                // Sourced from BufferingInfo's constants so the load control and the OSD's percent
-                // toward resume can never silently drift apart.
-                /* bufferForPlaybackMs = */ BufferingInfo.INITIAL_RESUME_THRESHOLD_MS.toInt(),
-                /* bufferForPlaybackAfterRebufferMs = */ BufferingInfo.REBUFFER_RESUME_THRESHOLD_MS.toInt(),
-            )
-            .setTargetBufferBytes(64 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-
         return ExoPlayer.Builder(appContext)
             .setRenderersFactory(renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(loadControl)
+            .setLoadControl(QuarkLoadControl(playbackAllocator, quarkPrefetch))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -724,6 +719,7 @@ class PlayerHolder(
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        quarkPrefetch.logBuffers(player.totalBufferedDuration, player.isLoading, player.currentPosition, playbackState, "state")
                         if (playbackState == Player.STATE_READY) {
                             onSeekLanded("ready")
                             if (!readyMarked) {
@@ -1248,7 +1244,17 @@ class PlayerHolder(
     override fun currentPositionTicks(): Long =
         PlaybackTicks.msToTicks((seeks.pendingTargetMs ?: player.currentPosition).coerceAtLeast(0L))
 
-    override fun bufferedPositionTicks(): Long = PlaybackTicks.msToTicks(player.bufferedPosition.coerceAtLeast(0L))
+    private var lastQueueSampleMs = 0L
+
+    override fun bufferedPositionTicks(): Long {
+        val edge = player.bufferedPosition.coerceAtLeast(0L)
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastQueueSampleMs >= 950) {
+            lastQueueSampleMs = now
+            quarkPrefetch.logBuffers(player.totalBufferedDuration, player.isLoading, player.currentPosition, player.playbackState, "tick")
+        }
+        return PlaybackTicks.msToTicks(edge)
+    }
 
     override val playWhenReady: Boolean get() = player.playWhenReady
 

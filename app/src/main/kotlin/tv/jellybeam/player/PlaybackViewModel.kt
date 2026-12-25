@@ -2692,7 +2692,9 @@ class PlaybackViewModel internal constructor(
         val bufferAheadMs = PlaybackTicks.ticksToMs(
             (playerHolder.bufferedPositionTicks() - playerHolder.currentPositionTicks()).coerceAtLeast(0L),
         )
-        val resumeThresholdMs = if (_state.value.hasRenderedFirstFrame) {
+        val resumeThresholdMs = if (playerHolder.quarkBuffering()) {
+            QuarkLoadControl.START_MS
+        } else if (_state.value.hasRenderedFirstFrame) {
             BufferingInfo.REBUFFER_RESUME_THRESHOLD_MS
         } else {
             BufferingInfo.INITIAL_RESUME_THRESHOLD_MS

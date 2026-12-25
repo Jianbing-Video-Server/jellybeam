@@ -298,7 +298,11 @@ internal fun PlaybackSectionContent(state: SettingsUiState, viewModel: SettingsV
                 QuarkRangeDataSource.prefs(context).edit().putInt("chunk_mib", it).apply()
                 chunkMiB = it
             },
-            valueLabel = if (chunkMiB == 0) stringResource(R.string.quark_chunk_off) else "$chunkMiB MiB",
+            valueLabel = when (chunkMiB) {
+                0 -> stringResource(R.string.quark_chunk_off)
+                QuarkRangeDataSource.ADAPTIVE -> stringResource(R.string.quark_adaptive)
+                else -> "$chunkMiB MiB"
+            },
         )
         var prefetchCount by remember { mutableStateOf(QuarkRangeDataSource.prefetchCount(context)) }
         PresetChipRow(
@@ -312,6 +316,23 @@ internal fun PlaybackSectionContent(state: SettingsUiState, viewModel: SettingsV
                 prefetchCount = it
             },
             chipLabel = { if (it == 0) stringResource(R.string.quark_prefetch_off) else it.toString() },
+        )
+        var hedge by remember { mutableStateOf(QuarkRangeDataSource.hedgeMode(context)) }
+        PresetChipRow(
+            label = stringResource(R.string.quark_hedge),
+            description = stringResource(R.string.quark_hedge_desc),
+            key = "playback/quark_hedge",
+            options = remember { listOf(0, 1, 2) },
+            selected = hedge,
+            onSelect = {
+                hedge = it
+                QuarkRangeDataSource.prefs(context).edit().putInt("hedge_mode", it).apply()
+            },
+            chipLabel = { stringResource(when (it) {
+                1 -> R.string.quark_classic
+                2 -> R.string.quark_predictive
+                else -> R.string.quark_chunk_off
+            }) },
         )
         LanguageChipRow(
             label = stringResource(R.string.settings_audio_language),

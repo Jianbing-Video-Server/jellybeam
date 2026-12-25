@@ -3,6 +3,11 @@
     <string name="quark_chunk_description">Press left or right to change the request size. Applies on next playback.</string>
     <string name="quark_chunk_off">0 (Off)</string>
     <string name="quark_prefetch_label">Quark CDN prefetch</string>
-    <string name="quark_prefetch_description">Number of chunks to read ahead when a Quark CDN read size is selected. Applies on next playback.</string>
+    <string name="quark_prefetch_description">Maximum parallel requests with Quark read size enabled. A bounded cache refills independently. Applies on next playback.</string>
     <string name="quark_prefetch_off">0 (Off)</string>
+    <string name="quark_adaptive">Auto 2–4 MiB</string>
+    <string name="quark_hedge">Quark request rescue</string>
+    <string name="quark_hedge_desc">With 4 MiB reads and prefetch, retry a slow range in parallel. May use more data. Applies on next playback.</string>
+    <string name="quark_classic">Classic</string>
+    <string name="quark_predictive">Predictive</string>
 </resources>
