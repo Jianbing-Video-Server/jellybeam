@@ -28,12 +28,17 @@ internal class QuarkReadAhead(
     }
 
     // For large ranges each producer streams into a smaller ring instead of allocating a whole range.
-    private val workers = minOf(parallelism, budgetBytes)
+    private var workers = minOf(parallelism, budgetBytes)
+    private var helping = false
     private val window = minOf(blockSize, budgetBytes / workers)
     private val highWater = budgetBytes
-    private val lowWater = maxOf((budgetBytes * 2L / 3).toInt(), (workers - 1) * window)
     private var urgent = false
     private var leadHolds = 0L
+    private var deadlineState = "UNKNOWN"
+    private var secondHalf = false
+    private var deadlineHolds = 0L
+    private var deadlineSplits = 0L
+    private var started = false
     private val monitor = Object()
     private val queue = ArrayDeque<Slot>()
     private val origin = start
@@ -48,16 +53,107 @@ internal class QuarkReadAhead(
     private var reserved = 0
     private var cancelled = false
     private var failure: IOException? = null
-    private var refill = true
     private var pumping = false
+    private var overlap = false
+    private var earlyOpens = 0L
+    private var bodyWaitNs = 0L
 
     private inner class Slot(val start: Long, val size: Int, val reserved: Int) {
         val buffer = QuarkPrefetchBuffer(size, reserved, pages)
         var request: Request? = null
         var consumed = false
+        var dispatchedNext = false
+        var bodyStarted = false
     }
 
-    fun start() = pump()
+    fun enableOverlap() = synchronized(monitor) {
+        check(!started)
+        overlap = workers == 2 && playableMs == null && window == blockSize
+    }
+
+    /** Allow one more HTTP open, reserving its full window before leaving the queue lock. */
+    fun requestOverlap(request: Request): Boolean {
+        val nextSlot = synchronized(monitor) {
+            if (!overlap || workers != 2 || cancelled || failure != null || pumping || helping ||
+                active.size != workers || next == end || deadlineState != "UNKNOWN"
+            ) return false
+            val trigger = active.firstOrNull { it.request === request } ?: return false
+            if (trigger.consumed || trigger.dispatchedNext) return false
+            val size = minOf(blockSize.toLong(), end - next).toInt()
+            if (size > highWater - reserved) return false
+            trigger.dispatchedNext = true
+            earlyOpens++
+            reserveSlot(size, size)
+        }
+        submit(nextSlot)
+        return true
+    }
+
+    /** Count earlier reservations even before their headers arrive so a fast successor cannot steal a body slot. */
+    fun awaitBody(request: Request) {
+        synchronized(monitor) {
+            if (!overlap) return
+            if (cancelled) throw InterruptedIOException("Quark read cancelled")
+            val slot = active.firstOrNull { it.request === request } ?: throw IOException("Inactive Quark request")
+            while (true) {
+                if (cancelled) throw InterruptedIOException("Quark read cancelled")
+                failure?.let { throw it }
+                if (active.count { it.start < slot.start } < workers) {
+                    slot.bodyStarted = true
+                    return
+                }
+                val waitStart = System.nanoTime()
+                try {
+                    monitor.wait()
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw InterruptedIOException("Quark body wait interrupted")
+                } finally {
+                    bodyWaitNs += System.nanoTime() - waitStart
+                }
+            }
+        }
+    }
+
+    fun start() {
+        synchronized(monitor) { started = true }
+        pump()
+    }
+
+    /** Revisit deferred work on recovery even if no producer has completed since the last decision. */
+    fun scheduleDeadline(state: String) {
+        val resume = synchronized(monitor) {
+            if (cancelled || failure != null || deadlineState == state) return
+            deadlineState = state
+            started
+        }
+        if (resume) pump()
+    }
+
+    fun setTarget(count: Int) {
+        val changed = synchronized(monitor) {
+            val bounded = count.coerceIn(1, maxOf(1, highWater / window))
+            if (workers == bounded || cancelled) return
+            workers = bounded
+            started
+        }
+        if (changed) pump()
+    }
+
+    fun reserveHelper(): Boolean = synchronized(monitor) {
+        if (cancelled || helping || failure != null || active.size >= workers) return false
+        helping = true
+        true
+    }
+
+    fun releaseHelper() {
+        synchronized(monitor) { helping = false }
+        pump()
+    }
+
+    fun capacity(): Int = highWater / window
+
+    fun activeCount(): Int = synchronized(monitor) { active.size + if (helping) 1 else 0 }
 
     /** Count only published bytes beyond the first gap, never the contiguous prefix. */
     private fun outOfOrderBytes(): Int {
@@ -72,6 +168,27 @@ internal class QuarkReadAhead(
 
     /** Make smaller reservations without cancelling in-flight requests or shrinking the byte budget. */
     private fun nextSize(): Int {
+        // Finish an already budgeted pair even if playback recovered between dispatches.
+        if (secondHalf) {
+            secondHalf = false
+            return blockSize / 2
+        }
+        val critical = deadlineState == "CRITICAL"
+        if (critical || deadlineState == "WARNING") {
+            val leadLimit = if (critical) blockSize / 2 else blockSize
+            if (active.size >= 2 && outOfOrderBytes() >= maxOf(1, leadLimit)) {
+                deadlineHolds++
+                return 0
+            }
+            // Split only an unissued full range with room for both halves and both workers.
+            if (critical && blockSize == 4 * 1024 * 1024 && workers - active.size >= 2 &&
+                end - next >= blockSize && highWater - reserved >= blockSize
+            ) {
+                deadlineSplits++
+                secondHalf = true
+                return blockSize / 2
+            }
+        }
         val ms = playableMs?.invoke() ?: return blockSize
         if (ms > 8_000L) urgent = false
         if (ms in 0L until 3_000L) {
@@ -94,30 +211,36 @@ internal class QuarkReadAhead(
         }
         while (true) {
             val slot = synchronized(monitor) {
-                if (cancelled || failure != null || next == end || active.size == workers || !refill || reserved == highWater) {
+                if (cancelled || failure != null || next == end || active.size + (if (helping) 1 else 0) >= workers || reserved == highWater) {
                     pumping = false
                     return
                 }
                 val size = minOf(nextSize().toLong(), end - next).toInt()
                 val cost = minOf(size, window)
+                // Retry on the next slot release as soon as the next range fits.
                 if (size == 0 || cost > highWater - reserved) {
-                    if (active.isEmpty()) refill = false
                     pumping = false
                     return
                 }
-                Slot(next, size, cost).also {
-                    queue.addLast(it)
-                    active.add(it)
-                    reserved += cost
-                    next += size
-                    monitor.notifyAll()
-                }
+                reserveSlot(size, cost)
             }
-            try {
-                executor.execute { produce(slot) }
-            } catch (e: RuntimeException) {
-                finish(slot, IOException("Quark range dispatch failed", e))
-            }
+            submit(slot)
+        }
+    }
+
+    private fun reserveSlot(size: Int, cost: Int) = Slot(next, size, cost).also {
+        queue.addLast(it)
+        active.add(it)
+        reserved += cost
+        next += size
+        monitor.notifyAll()
+    }
+
+    private fun submit(slot: Slot) {
+        try {
+            executor.execute { produce(slot) }
+        } catch (e: RuntimeException) {
+            finish(slot, IOException("Quark range dispatch failed", e))
         }
     }
 
@@ -145,12 +268,9 @@ internal class QuarkReadAhead(
             if (slot.consumed || cancelled) {
                 slot.buffer.release()
                 reserved -= slot.reserved
-                if (reserved <= lowWater) refill = true
             }
             if (error != null && !cancelled && !slot.buffer.isComplete()) failure = error
             monitor.notifyAll()
-            // Pause only when downloads have actually filled the cache, not on reservation.
-            if (reserved == highWater && active.isEmpty()) refill = false
         }
         if (error != null) slot.buffer.fail(error)
         pump()
@@ -195,7 +315,6 @@ internal class QuarkReadAhead(
                     slot.buffer.release()
                     reserved -= slot.reserved
                 }
-                if (reserved <= lowWater) refill = true
                 true
             } else {
                 false
@@ -258,6 +377,30 @@ internal class QuarkReadAhead(
         else listOf(head to afterFirst, second to afterSecond)
     }
 
+    /** Each gap is measured from the reader cursor, including any earlier missing bytes. */
+    fun deadlineCandidates(limit: Int = 2): List<Triple<Request, Int, Int>> = synchronized(monitor) {
+        if (cancelled || failure != null) return emptyList()
+        val result = ArrayList<Triple<Request, Int, Int>>(2)
+        var behind = 0
+        var accept = true
+        for (slot in queue) {
+            val sample = slot.buffer.sample()
+            behind += sample.ready
+            if (!accept || sample.complete) continue
+            val request = slot.request
+            // An unstarted slot still owns its position in playback order.
+            if (request == null) {
+                accept = false
+                continue
+            }
+            val missingAt = maxOf(slot.start, position) + sample.ready
+            val distance = (missingAt - position).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            result.add(Triple(request, distance, behind))
+            accept = result.size < limit
+        }
+        result.map { (request, distance, prefix) -> Triple(request, distance, behind - prefix) }
+    }
+
     fun consumedBytes(): Long = synchronized(monitor) { position - origin }
 
     fun snapshot(): String = synchronized(monitor) {
@@ -275,9 +418,12 @@ internal class QuarkReadAhead(
             waitNs += sample.waitNs
         }
         val reservedBytes = queue.sumOf { it.reserved } + active.sumOf { if (it.consumed) it.reserved else 0 }
-        val filling = refill && !cancelled && failure == null && next < end
+        val filling = !cancelled && failure == null &&
+            (active.isNotEmpty() || (next < end && minOf(window.toLong(), end - next) <= highWater - reserved))
         "bufferedBytes=$bytes reservedBytes=$reservedBytes active=${active.size} refill=$filling " +
             "contiguous=$contiguous readBytes=${position - origin} waitUs=${waitNs / 1000} copyUs=${copyNs / 1000} " +
-            "adaptive=${playableMs != null} urgent=$urgent leadHolds=$leadHolds"
+            "adaptive=${playableMs != null} urgent=$urgent leadHolds=$leadHolds " +
+            "deadlineHolds=$deadlineHolds deadlineSplits=$deadlineSplits" +
+            if (overlap) " bodies=${active.count { it.bodyStarted }} earlyOpens=$earlyOpens bodyWaitUs=${bodyWaitNs / 1000}" else ""
     }
 }

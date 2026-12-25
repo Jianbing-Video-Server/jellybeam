@@ -89,6 +89,7 @@ internal class CancelingDataSource(
     private val threadLocalCall: ThreadLocal<Call?>,
     private val tracker: AbandonedReadTracker = AbandonedReadTracker(),
     private val gate: OutOfMediaGate? = null,
+    private val readAhead: Boolean = true,
     private val urlOf: (DataSpec) -> String = { it.uri.toString() },
 ) : DataSource {
     /** The open gated segment and its frame count; no count for a resumed open, whose verdict is unknown. */
@@ -131,7 +132,7 @@ internal class CancelingDataSource(
         if (length == 0) return 0
         if (aheadPos < aheadEnd) return takeAhead(buffer, offset, length)
         // A read as large as the buffer gains nothing from it and would pay an extra copy.
-        if (length >= READ_AHEAD_BYTES) return pull(buffer, offset, length)
+        if (!readAhead || length >= READ_AHEAD_BYTES) return pull(buffer, offset, length)
         val into = ahead ?: ByteArray(READ_AHEAD_BYTES).also { ahead = it }
         val pulled = pull(into, 0, READ_AHEAD_BYTES)
         if (pulled == C.RESULT_END_OF_INPUT) return pulled

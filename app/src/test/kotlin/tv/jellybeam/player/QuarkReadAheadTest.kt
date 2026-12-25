@@ -41,7 +41,7 @@ class QuarkReadAheadTest {
     }
 
     @Test(timeout = 5000)
-    fun idleConsumerFillsToHighWaterThenWaitsForLowWater() {
+    fun fullQueueRefillsAfterOneWholeSlotIsReleased() {
         val tasks = Tasks()
         val starts = mutableListOf<Long>()
         val ahead = QuarkReadAhead(0, 64, 4, 2, 16, tasks) { start, _, buffer ->
@@ -56,13 +56,38 @@ class QuarkReadAheadTest {
         assertEquals(listOf(0L, 4L, 8L, 12L), starts)
         assertTrue(ahead.snapshot().contains("bufferedBytes=16 reservedBytes=16"))
         val out = ByteArray(8)
-        assertEquals(4, ahead.read(0, out, 0, 4))
+        assertTrue(ahead.snapshot().contains("refill=false"))
+        assertEquals(3, ahead.read(0, out, 0, 3))
         assertTrue(tasks.pending.isEmpty())
+        assertEquals(1, ahead.read(3, out, 3, 1))
+        assertEquals(1, tasks.pending.size)
+        assertTrue(ahead.snapshot().contains("bufferedBytes=12 reservedBytes=16 active=1 refill=true"))
+        tasks.drain()
+        assertEquals(listOf(0L, 4L, 8L, 12L, 16L), starts)
+        assertTrue(ahead.snapshot().contains("bufferedBytes=16 reservedBytes=16"))
         assertEquals(4, ahead.read(4, out, 4, 4))
         tasks.drain()
         assertEquals(listOf(0L, 4L, 8L, 12L, 16L, 20L), starts)
         assertArrayEquals(ByteArray(8) { it.toByte() }, out)
         ahead.cancel()
+    }
+
+    @Test(timeout = 5000)
+    fun cancelBeforeRefillExecutesDoesNotOpenAnotherRequest() {
+        val tasks = Tasks()
+        val starts = mutableListOf<Long>()
+        val ahead = QuarkReadAhead(0, 64, 4, 3, 24, tasks) { start, _, buffer ->
+            starts += start
+            request { buffer.publish(start) }
+        }
+        ahead.start()
+        tasks.drain()
+        assertEquals(4, ahead.read(0, ByteArray(4), 0, 4))
+        assertEquals(1, tasks.pending.size)
+        ahead.cancel()
+        tasks.drain()
+        assertEquals(listOf(0L, 4L, 8L, 12L, 16L, 20L), starts)
+        assertEquals(0, ahead.activeCount())
     }
 
     @Test(timeout = 5000)

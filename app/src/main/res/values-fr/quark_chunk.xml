@@ -6,8 +6,12 @@
     <string name="quark_prefetch_description">Nombre maximal de requêtes simultanées pour les blocs Quark. Le cache limité se remplit indépendamment dès la prochaine lecture.</string>
     <string name="quark_prefetch_off">0 (désactivé)</string>
     <string name="quark_adaptive">Auto 2–4 Mio</string>
-    <string name="quark_hedge">Requête de secours Quark</string>
-    <string name="quark_hedge_desc">Avec préchargement et blocs fixes de 4 Mio, relancer les blocs lents en parallèle. Peut consommer plus de données. Dès la prochaine lecture.</string>
+    <string name="quark_hedge">Ordonnancement Quark</string>
+    <string name="quark_hedge_desc">4 Mio et préchargement. Classique et Prédictif doublent les requêtes. Observation mesure le risque. Échéance limite l’avance. Auto avec préchargement 3 ajuste jusqu’à 6 requêtes, divise et reprend. Prochaine lecture.</string>
     <string name="quark_classic">Classique</string>
     <string name="quark_predictive">Prédictif</string>
+    <string name="quark_observe">Observation</string>
+    <string name="quark_deadline">Échéance</string>
+    <string name="quark_smart">Auto</string>
+    <string name="quark_overlap">Anticiper · préchargement 2</string>
 </resources>

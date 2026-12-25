@@ -17,12 +17,17 @@ internal class QuarkPrefetchBuffer(private val size: Int, capacity: Int = MAX_WI
     private val pages = Array((limit - 1) / pageSize + 1) { pool?.take() ?: ByteArray(pageSize) }
     private var released = false
 
-    // The producer has returned and no reader can enter after ownership is relinquished.
+    // A cancelled socket may still be writing directly into an unpublished page.
     fun release() = synchronized(monitor) {
         if (!released) {
             released = true
-            if (pool != null) pages.forEach(pool::recycle)
+            recycleIfIdle()
+            monitor.notifyAll()
         }
+    }
+
+    private fun recycleIfIdle() {
+        if (released && !primaryRunning && !tailRunning && pool != null) pages.forEach(pool::recycle)
     }
 
     private val monitor = Object()
@@ -30,6 +35,13 @@ internal class QuarkPrefetchBuffer(private val size: Int, capacity: Int = MAX_WI
     private var progressNs = System.nanoTime()
     private var consumed = 0
     private var failure: IOException? = null
+
+    private var primaryRunning = false
+    private var primaryFence = 0
+    private var tailRunning = false
+    private var tailStart = size
+    private var tailEnd = size
+    private var tailAborted = false
 
     private var copyNs = 0L
     private var waitNs = 0L
@@ -46,6 +58,116 @@ internal class QuarkPrefetchBuffer(private val size: Int, capacity: Int = MAX_WI
     fun isComplete(): Boolean = synchronized(monitor) { published == size }
     fun publishedBytes(): Int = synchronized(monitor) { published }
     fun lastProgressNs(): Long = synchronized(monitor) { progressNs }
+
+    /** A socket owns its entire outstanding read, including bytes it may not return. */
+    fun reserveTail(offset: Int): Boolean = synchronized(monitor) {
+        if (limit != size || released || failure != null || tailStart != size ||
+            offset >= size || offset <= published || offset < primaryFence
+        ) return false
+        tailStart = offset
+        tailEnd = offset
+        tailAborted = false
+        true
+    }
+
+    fun abortTail() = synchronized(monitor) {
+        if (tailStart != size) {
+            tailAborted = true
+            resetAbortedIfIdle()
+            monitor.notifyAll()
+        }
+    }
+
+    private fun resetAbortedIfIdle() {
+        if (tailAborted && !primaryRunning && !tailRunning) {
+            tailStart = size
+            tailEnd = size
+            tailAborted = false
+        }
+    }
+
+    /** Resume from publishedBytes() only after both prior writers have returned. */
+    fun fillPrimary(
+        onBoundary: () -> Unit = {},
+        read: (ByteArray, Int, Int) -> Int,
+    ) = fillRegion(false, onBoundary, read)
+
+    fun fillTail(read: (ByteArray, Int, Int) -> Int) = fillRegion(true, {}, read)
+
+    private fun checkWindow() {
+        if (released) throw InterruptedIOException("Released Quark window")
+        failure?.let { throw it }
+    }
+
+    private fun fillRegion(tail: Boolean, onBoundary: () -> Unit, read: (ByteArray, Int, Int) -> Int) {
+        require(limit == size)
+        synchronized(monitor) {
+            checkWindow()
+            if (tail) {
+                if (tailAborted || tailStart == size) throw InterruptedIOException("Tail cancelled")
+                check(!tailRunning && tailEnd == tailStart)
+                tailRunning = true
+            } else {
+                check(!primaryRunning)
+                primaryRunning = true
+            }
+        }
+        try {
+            while (true) {
+                val cursor: Int
+                val length: Int
+                synchronized(monitor) {
+                    checkWindow()
+                    if (tail && tailAborted) throw InterruptedIOException("Tail cancelled")
+                    if (!tail && published >= tailStart) {
+                        while (published < size && !tailAborted) {
+                            awaitChange()
+                            checkWindow()
+                        }
+                        if (published < size) throw EOFException("Incomplete Quark tail")
+                        return
+                    }
+                    cursor = if (tail) tailEnd else published
+                    if (cursor == size) return
+                    val stop = if (tail) size else tailStart
+                    length = minOf(stop - cursor, pageSize - cursor % pageSize, 64 * 1024)
+                    if (!tail) primaryFence = cursor + length
+                }
+                val count = read(pages[cursor / pageSize], cursor % pageSize, length)
+                if (count <= 0) throw EOFException("Incomplete Quark region")
+                check(count <= length)
+                val reachedBoundary = synchronized(monitor) {
+                    checkWindow()
+                    if (tail) {
+                        if (tailAborted) throw InterruptedIOException("Tail cancelled")
+                        tailEnd += count
+                        if (published < tailStart) return@synchronized false
+                    } else {
+                        published += count
+                        primaryFence = published
+                    }
+                    if (published >= tailStart) published = tailEnd
+                    progressNs = System.nanoTime()
+                    monitor.notifyAll()
+                    !tail && tailStart < size && published >= tailStart
+                }
+                if (reachedBoundary) onBoundary()
+            }
+        } finally {
+            synchronized(monitor) {
+                if (tail) {
+                    tailRunning = false
+                    if (tailEnd < size) tailAborted = true
+                } else {
+                    primaryRunning = false
+                    primaryFence = published
+                }
+                resetAbortedIfIdle()
+                recycleIfIdle()
+                monitor.notifyAll()
+            }
+        }
+    }
 
     /** Both requests use private scratch. Only the producer extending the prefix writes shared pages. */
     fun fillRacing(
@@ -132,7 +254,7 @@ internal class QuarkPrefetchBuffer(private val size: Int, capacity: Int = MAX_WI
             waitingSince = System.nanoTime()
             try {
                 while (published == consumed) {
-                    failure?.let { throw it }
+                    checkWindow()
                     awaitChange()
                 }
             } finally {

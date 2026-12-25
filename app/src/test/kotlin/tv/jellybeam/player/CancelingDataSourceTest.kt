@@ -106,6 +106,22 @@ private fun drain(source: DataSource, size: Int): ByteArray {
 // CancelingDataSource's constructor takes a DataSource -- same opt-in as FakeDataSource above.
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class CancelingDataSourceTest {
+    @Test fun prefetchedPagesReadOnlyRequestedBytesAndPreserveCancellation() {
+        val bytes = ByteArray(512 * 1024) { it.toByte() }
+        val delegate = ByteSource(bytes)
+        val pending = ThreadLocal<Call?>()
+        val call = FakeCall()
+        pending.set(call)
+        val source = CancelingDataSource(delegate, pending, readAhead = false)
+        source.open(spec(0))
+        val page = ByteArray(64)
+        assertEquals(7, source.read(page, 57, 7))
+        assertEquals(7, delegate.lastLength)
+        assertArrayEquals(bytes.copyOf(7), page.copyOfRange(57, 64))
+        source.close()
+        assertEquals(1, call.cancelCallCount)
+    }
+
 
     @Test
     fun `close cancels the tracked call when nothing was ever read`() {

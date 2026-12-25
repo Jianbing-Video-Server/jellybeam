@@ -322,7 +322,7 @@ internal fun PlaybackSectionContent(state: SettingsUiState, viewModel: SettingsV
             label = stringResource(R.string.quark_hedge),
             description = stringResource(R.string.quark_hedge_desc),
             key = "playback/quark_hedge",
-            options = remember { listOf(0, 1, 2) },
+            options = remember { listOf(0, 1, 2, 3, 4, 5, 6) },
             selected = hedge,
             onSelect = {
                 hedge = it
@@ -331,6 +331,10 @@ internal fun PlaybackSectionContent(state: SettingsUiState, viewModel: SettingsV
             chipLabel = { stringResource(when (it) {
                 1 -> R.string.quark_classic
                 2 -> R.string.quark_predictive
+                3 -> R.string.quark_observe
+                4 -> R.string.quark_deadline
+                5 -> R.string.quark_smart
+                6 -> R.string.quark_overlap
                 else -> R.string.quark_chunk_off
             }) },
         )

@@ -10,11 +10,13 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import okhttp3.Call
+import okhttp3.OkHttpClient
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.FutureTask
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -22,8 +24,8 @@ import java.util.concurrent.TimeUnit
 internal class QuarkPrefetchRegistry(val pages: QuarkPages) {
     fun active() = readers.any { it.prefetchActive() }
     private val readers = CopyOnWriteArraySet<QuarkRangeDataSource>()
-    fun logBuffers(playableMs: Long, loading: Boolean, pos: Long, state: Int, event: String) {
-        readers.forEach { it.logBuffers(playableMs, loading, pos, state, event) }
+    fun logBuffers(playableMs: Long, loading: Boolean, pos: Long, state: Int, event: String, speed: Float, playing: Boolean) {
+        readers.forEach { it.logBuffers(playableMs, loading, pos, state, event, speed, playing) }
     }
     fun attach(reader: QuarkRangeDataSource) { readers.add(reader) }
     fun detach(reader: QuarkRangeDataSource) { readers.remove(reader) }
@@ -42,6 +44,27 @@ internal class QuarkRangeDataSource(
     private val adaptive: Boolean = false,
     private val hedge: Int = 0,
 ) : DataSource by upstream {
+    // One trace per exchange, with no signed URLs or headers in the diagnostic output.
+    private class RangeTrace {
+        val created = System.nanoTime()
+        var summary = ""
+    }
+
+    private val measuredCalls by lazy {
+        (calls as? OkHttpClient)?.newBuilder()?.addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val trace = request.tag(RangeTrace::class.java)
+            val connected = System.nanoTime()
+            val response = chain.proceed(request)
+            if (trace != null) {
+                val setupUs = (connected - trace.created) / 1000
+                val headerUs = (System.nanoTime() - connected) / 1000
+                trace.summary = " setupUs=$setupUs headerUs=$headerUs conn=${System.identityHashCode(chain.connection())} proto=${response.protocol}"
+            }
+            response
+        }?.build() ?: calls
+    }
+
     private class RangeUnsupported : IOException()
     private var originalHeaders: Map<String, List<String>>? = null
     override fun getResponseHeaders() = originalHeaders ?: upstream.responseHeaders
@@ -96,7 +119,7 @@ internal class QuarkRangeDataSource(
         return length
     }
 
-    @Synchronized
+    // Sequential reads only. Prefetch already reports cumulative wire bytes on the playback tick.
     private fun payload(count: Int, flush: Boolean = false) {
         unreportedBytes += count
         if (!flush && unreportedBytes < 64 * 1024) return
@@ -121,11 +144,12 @@ internal class QuarkRangeDataSource(
         if (!validRange(exchange.http.responseCode, actual, start, size, total)) {
             throw IOException("Unexpected CDN byte range")
         }
-        Log.d(logTag, "range host=$host start=$start length=$size prefetch=$aheadCount")
+        Log.d(logTag, "range host=$host start=$start length=$size prefetch=$aheadCount${exchange.trace?.summary.orEmpty()}")
     }
 
     /** Owns a single HTTP exchange so a UI seek can interrupt the socket even during open(). */
-    private inner class RangeCall {
+    private inner class RangeCall(prefetch: Boolean = true) {
+        val trace = if (prefetch) RangeTrace() else null
         private var call: Call? = null
         private var cancelled = false
         val source: DataSource
@@ -134,7 +158,9 @@ internal class QuarkRangeDataSource(
         init {
             val pending = ThreadLocal<Call?>()
             val factory = Call.Factory { request ->
-                calls.newCall(request).also { newCall ->
+                val next = if (trace == null) calls.newCall(request)
+                    else measuredCalls.newCall(request.newBuilder().tag(RangeTrace::class.java, trace).build())
+                next.also { newCall ->
                     synchronized(this) {
                         call = newCall
                         if (cancelled) newCall.cancel()
@@ -142,7 +168,8 @@ internal class QuarkRangeDataSource(
                 }
             }
             http = OkHttpDataSource.Factory(TrackingCallFactory(factory, pending)).createDataSource()
-            source = CancelingDataSource(http, pending)
+            // The prefetch ring already coalesces extractor reads. Fill its pages directly.
+            source = CancelingDataSource(http, pending, readAhead = !prefetch)
             listeners.forEach(source::addTransferListener)
         }
 
@@ -155,6 +182,64 @@ internal class QuarkRangeDataSource(
     private var watch: ScheduledFuture<*>? = null
     private var stats = QuarkRescue(false)
 
+    private inner class Smart {
+        val traffic = QuarkTraffic()
+        val resumed = AtomicLong()
+        var preempts = 0
+        var splits = 0
+        var nextAction = 0L
+        var slow: Fetch? = null
+        private var demand = 0L
+        private var lastDemand = 0L
+
+        fun update(scheduler: QuarkReadAhead, candidates: List<Triple<QuarkReadAhead.Request, Int, Int>>,
+                   state: String, counters: QuarkRescue) {
+            val now = System.nanoTime() / 1_000_000
+            val group = candidates.mapNotNull { it.first as? Fetch }
+            val head = group.firstOrNull()
+            if (head != null && head.demand > 0) {
+                demand = head.demand
+                lastDemand = now
+            }
+            if (now - lastDemand > 1200) demand = 0
+            val peers = group.drop(1).map { it.speed }.filter { it > 0 }.sorted()
+            val active = scheduler.activeCount()
+            val urgent = state == "CRITICAL" || state == "WARNING"
+            val decision = traffic.sample(now, counters.wire.get() - counters.duplicates.get(), demand,
+                head?.speed ?: -1L, peers, active, urgent)
+            val local = decision.kind == "HOL" || decision.kind == "MIXED"
+            val target = decision.target.coerceAtMost(scheduler.capacity())
+            if (local && urgent && head != null && peers.isNotEmpty() && head.speed > 0 &&
+                slow === head && now >= nextAction) {
+                val helperRate = peers[peers.size / 2]
+                val cut = QuarkDispatch.splitOffset(head.buffer.publishedBytes(), head.size, head.speed, helperRate, 350)
+                if (cut != null) {
+                    val extra = 700 + (head.size - cut) * 1000L / helperRate
+                    val donor = candidates.drop(2).asReversed().firstOrNull { (item, distance, _) ->
+                        val f = item as Fetch
+                        QuarkDispatch.canLend(distance, demand, playableAheadMs,
+                            f.size - f.buffer.publishedBytes(), f.speed, extra)
+                    }?.first as? Fetch
+                    val spare = scheduler.reserveHelper()
+                    if (spare || donor != null) {
+                        val accepted = head.assist(cut, if (spare) null else donor, scheduler)
+                        if (accepted) {
+                            splits++
+                            if (!spare) preempts++
+                            nextAction = now + 3000
+                        } else if (spare) scheduler.releaseHelper()
+                    }
+                }
+            }
+            slow = if (local && urgent) head else null
+            // Only constrain disorder when the head itself is slow, never starve a bandwidth probe.
+            scheduler.scheduleDeadline(if (local && target == 3) state else "NORMAL")
+            scheduler.setTarget(target)
+            Log.d(TAG, "smart kind=${decision.kind} target=$target throughput=${decision.throughput} " +
+                "active=$active splits=$splits preempts=$preempts resumed=$resumed")
+        }
+    }
+
     private inner class Fetch(
         val start: Long,
         val size: Int,
@@ -162,7 +247,14 @@ internal class QuarkRangeDataSource(
         val total: Long,
         val buffer: QuarkPrefetchBuffer,
         val counters: QuarkRescue,
+        val smart: Smart?,
+        val overlap: QuarkReadAhead?,
     ) : QuarkReadAhead.Request {
+        private val lane = QuarkLane()
+        @Volatile private var current: RangeCall? = null
+        private var assigned = false
+        var speed = -1L
+        var demand = 0L
         private val exchange = RangeCall()
         private val begin = System.nanoTime()
         private var backup: RangeCall? = null
@@ -194,6 +286,7 @@ internal class QuarkRangeDataSource(
         @Synchronized override fun cancel() {
             cancelled = true
             exchange.cancel()
+            current?.cancel()
             backup?.cancel()
             buffer.fail(InterruptedIOException("Quark prefetch cancelled"))
         }
@@ -202,8 +295,7 @@ internal class QuarkRangeDataSource(
             val n = call.source.read(data, off, length)
             if (n > 0) {
                 counters.wire.addAndGet(n.toLong())
-                if (call !== exchange) counters.rescue.addAndGet(n.toLong())
-                payload(n)
+                if (smart == null && call !== exchange) counters.rescue.addAndGet(n.toLong())
             }
             return n
         }
@@ -212,6 +304,22 @@ internal class QuarkRangeDataSource(
             buffer.fillRacing(from, { counters.duplicates.addAndGet(it.toLong()) }) { bytes, off, n ->
                 receive(call, bytes, off, n)
             }
+
+        fun deadline(
+            policy: QuarkDeadline, distance: Int, later: Int, rank: Int, contiguous: Int,
+        ): String {
+            if (cancelled || buffer.isComplete()) return "UNKNOWN"
+            val now = System.nanoTime()
+            val offset = buffer.publishedBytes()
+            val rate = recentRate(now, offset)
+            val idle = ((now - buffer.lastProgressNs()) / 1_000_000L).coerceAtLeast(0)
+            val d = policy.evaluate(now / 1_000_000L, contiguous, later, size - offset, rate, idle, distance, rank == 0)
+            speed = if (rate == 0L && idle < 500) -1L else rate
+            demand = d.demandBps
+            Log.d(TAG, "deadline state=${d.state} slackMs=${d.slackMs} dueMs=${d.dueMs} etaMs=${d.etaMs} " +
+                "demandBps=${d.demandBps} rank=$rank start=$start rate=$rate distance=$distance later=$later")
+            return d.state
+        }
 
         @Synchronized fun checkHead(playable: Long = 0, later: Int = 0, next: Boolean = false) {
             if (cancelled || finishing || backup != null || buffer.isComplete()) return
@@ -255,13 +363,121 @@ internal class QuarkRangeDataSource(
             pool.execute(rescueTask)
         }
 
+        @Synchronized fun assist(cut: Int, donor: Fetch?, scheduler: QuarkReadAhead): Boolean {
+            if (assigned || finishing || cancelled || buffer.isComplete()) return false
+            val helper = RangeCall()
+            val job = FutureTask<Unit> {
+                try {
+                    if (cancelled) throw InterruptedIOException("Tail cancelled")
+                    openRange(helper, target, start + cut, (size - cut).toLong(), total)
+                    buffer.fillTail { b, o, n -> receive(helper, b, o, n) }
+                } catch (_: Exception) {
+                    buffer.abortTail()
+                } finally {
+                    try { helper.source.close() } finally { if (donor == null) scheduler.releaseHelper() }
+                }
+            }
+            val reserve = { buffer.reserveTail(cut) }
+            if (donor != null) {
+                if (donor.assigned || !donor.lane.lend(job, reserve) { donor.current?.cancel() }) return false
+                donor.assigned = true
+            } else {
+                if (!reserve()) return false
+                pool.execute(job)
+            }
+            assigned = true
+            task = job
+            backup = helper
+            return true
+        }
+
+        private fun smartRun(controller: Smart) {
+            var retry = false
+            do {
+                var problem: IOException? = null
+                try {
+                    lane.run({ cancelled }, { buffer.isComplete() }) { resumed ->
+                        val call = RangeCall()
+                        current = call
+                        val from = buffer.publishedBytes()
+                        try {
+                            if (cancelled) throw InterruptedIOException("Cancelled")
+                            openRange(call, target, start + from, (size - from).toLong(), total)
+                            if (resumed) controller.resumed.incrementAndGet()
+                            openedNs = System.nanoTime()
+                            buffer.fillPrimary({ call.cancel() }) { b, o, n -> receive(call, b, o, n) }
+                        } finally {
+                            current = null
+                            call.source.close()
+                        }
+                    }
+                } catch (e: IOException) {
+                    problem = e
+                } finally {
+                    val join = synchronized(this) {
+                        finishing = true
+                        if (!buffer.isComplete()) backup?.cancel()
+                        task
+                    }
+                    if (join != null) {
+                        var interrupted = false
+                        while (true) {
+                            try {
+                                join.get()
+                                break
+                            } catch (_: InterruptedException) {
+                                interrupted = true
+                                backup?.cancel()
+                            } catch (_: java.util.concurrent.ExecutionException) {
+                                break
+                            }
+                        }
+                        buffer.abortTail()
+                        if (interrupted) Thread.currentThread().interrupt()
+                    }
+                }
+                if (buffer.isComplete()) break
+                if (retry || task == null || cancelled) throw problem ?: EOFException("Incomplete smart read")
+                retry = true
+            } while (true)
+            val us = ((System.nanoTime() - begin) / 1000).coerceAtLeast(1)
+            Log.d(TAG, "done=$start bytes=$size us=$us Bps=${size * 1_000_000L / us}")
+        }
+
+        // Start one more GET near the tail. Only the first two slots may consume response bodies.
+        private fun fillOverlapping(owner: QuarkReadAhead) {
+            owner.awaitBody(this)
+            val bodyStart = System.nanoTime()
+            Log.d(TAG, "body=$start gateUs=${(bodyStart - openedNs) / 1000}")
+            var written = 0
+            var checkAt = size - QuarkOverlap.MAX_LEAD
+            buffer.fill { data, off, n ->
+                val count = receive(exchange, data, off, n)
+                if (count > 0) {
+                    written += count
+                    if (written >= checkAt && written < size) {
+                        val lead = QuarkOverlap.leadBytes(written, System.nanoTime() - bodyStart)
+                        if (size - written <= lead && owner.requestOverlap(this)) {
+                            Log.d(TAG, "advance=$start left=${size - written}")
+                            checkAt = Int.MAX_VALUE
+                        } else {
+                            checkAt = written + 64 * 1024
+                        }
+                    }
+                }
+                count
+            }
+        }
+
         override fun run() {
             if (cancelled) return
+            if (smart != null) return smartRun(smart)
             var error: IOException? = null
             try {
                 openRange(exchange, target, start, size.toLong(), total)
                 openedNs = System.nanoTime()
-                if (counters.enabled) race(exchange, 0)
+                if (overlap != null) fillOverlapping(overlap)
+                else if (counters.enabled) race(exchange, 0)
                 else buffer.fill { data, off, n -> receive(exchange, data, off, n) }
             } catch (e: IOException) {
                 error = e
@@ -310,16 +526,19 @@ internal class QuarkRangeDataSource(
     @Volatile private var playableAheadMs = -1L
     private var lastEdge = -1L
     private var lastOffset = 0L
+    @Volatile private var deadlinePolicy: QuarkDeadline? = null
     private var previousQueue: Int? = null
 
     fun prefetchActive() = queue != null
 
-    fun logBuffers(playableMs: Long, loading: Boolean, pos: Long, state: Int, event: String) {
+    fun logBuffers(playableMs: Long, loading: Boolean, pos: Long, state: Int, event: String, speed: Float, playing: Boolean) {
         val active = queue ?: return
         playableAheadMs = playableMs
         val id = System.identityHashCode(active)
         val edge = pos + playableMs
         val offset = active.consumedBytes()
+        val policy = deadlinePolicy
+        if (active === queue) policy?.playback(System.nanoTime() / 1_000_000L, pos, playableMs, offset, speed, playing)
         if (id != previousQueue || edge < lastEdge) {
             previousQueue = id
             lastEdge = edge
@@ -344,13 +563,34 @@ internal class QuarkRangeDataSource(
         val workers = if (blockSize > budget) 1 else aheadCount
         playableAheadMs = -1L
         val feedback: (() -> Long)? = if (adaptive && !mobile) ({ playableAheadMs }) else null
-        val counters = QuarkRescue(hedge != 0 && !adaptive && !mobile && blockSize == 4194304L && budget / workers >= blockSize, hedge == 2)
+        val eligible = !adaptive && !mobile && blockSize == 4194304L && budget / workers >= blockSize
+        val counters = QuarkRescue(eligible && hedge in 1..2, hedge == 2)
+        val smart = if (eligible && hedge == 5 && workers == 3) Smart() else null
+        val policy = if (smart != null || (eligible && hedge in 3..4)) QuarkDeadline() else null
+        deadlinePolicy = policy
         stats = counters
         Log.d(TAG, "plan mode=$hedge hedge=${counters.enabled} adaptive=$adaptive block=$blockSize workers=$workers budget=$budget")
-        val scheduler = QuarkReadAhead(position, total, blockSize.toInt(), workers, budget, pool, registry.pages, feedback) { start, size, buffer ->
-            Fetch(start, size, target, total, buffer, counters)
+        val early = QuarkOverlap.enabled(eligible, workers, hedge)
+        lateinit var scheduler: QuarkReadAhead
+        scheduler = QuarkReadAhead(position, total, blockSize.toInt(), workers, budget, pool, registry.pages, feedback) { start, size, buffer ->
+            Fetch(start, size, target, total, buffer, counters, smart, if (early) scheduler else null)
         }
-        if (counters.enabled) {
+        if (early) scheduler.enableOverlap()
+        if (policy != null) {
+            watch = timer.scheduleWithFixedDelay({
+                if (queue !== scheduler) return@scheduleWithFixedDelay
+                val candidates = scheduler.deadlineCandidates(if (smart == null) 2 else 6)
+                val contiguous = candidates.firstOrNull()?.second ?: 0
+                var state = "UNKNOWN"
+                candidates.forEachIndexed { rank, (req, distance, later) ->
+                    val risk = (req as? Fetch)?.deadline(policy, distance, later, rank, contiguous) ?: "UNKNOWN"
+                    if (rank == 0) state = risk
+                    else if (risk == "CRITICAL" && state == "NORMAL") state = "WARNING"
+                }
+                if (hedge == 4) scheduler.scheduleDeadline(state)
+                smart?.update(scheduler, candidates, state, counters)
+            }, 200, 200, TimeUnit.MILLISECONDS)
+        } else if (counters.enabled) {
             watch = timer.scheduleWithFixedDelay({
                 val playable = playableAheadMs
                 if (queue !== scheduler) return@scheduleWithFixedDelay
@@ -438,7 +678,7 @@ internal class QuarkRangeDataSource(
                 if (generation != epoch || retired) return 0
                 remaining = minOf(blockSize, end - position)
                 if (aheadCount == 0) {
-                    foreground = RangeCall()
+                    foreground = RangeCall(prefetch = false)
                 } else if (queue == null) {
                     val scheduler = newQueue(target)
                     queue = scheduler
@@ -508,7 +748,7 @@ internal class QuarkRangeDataSource(
             Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "Quark-rescue").apply { isDaemon = true } }
         }
         fun hedgeMode(context: Context) = prefs(context).run {
-            getInt("hedge_mode", if (getBoolean("hedge", false)) 1 else 0).coerceIn(0, 2)
+            getInt("hedge_mode", if (getBoolean("hedge", false)) 1 else 0).coerceIn(0, QuarkOverlap.MODE)
         }
         val sizes = listOf(0, 2, ADAPTIVE, 4, 8, 16, 32, 50, 64, 100, 128, 200, 256)
         fun prefs(context: Context) = context.getSharedPreferences("quark_playback", Context.MODE_PRIVATE)

@@ -6,8 +6,12 @@
     <string name="quark_prefetch_description">Maximum parallel requests with Quark read size enabled. A bounded cache refills independently. Applies on next playback.</string>
     <string name="quark_prefetch_off">0 (Off)</string>
     <string name="quark_adaptive">Auto 2–4 MiB</string>
-    <string name="quark_hedge">Quark request rescue</string>
-    <string name="quark_hedge_desc">With 4 MiB reads and prefetch, retry a slow range in parallel. May use more data. Applies on next playback.</string>
+    <string name="quark_hedge">Quark request scheduling</string>
+    <string name="quark_hedge_desc">4 MiB with prefetch. Classic and Predictive race requests. Observe measures risk. Deadline limits lead. Smart with prefetch 3 adjusts up to 6 requests, splits and resumes reads. Next playback.</string>
     <string name="quark_classic">Classic</string>
     <string name="quark_predictive">Predictive</string>
+    <string name="quark_observe">Observe</string>
+    <string name="quark_deadline">Deadline</string>
+    <string name="quark_smart">Smart</string>
+    <string name="quark_overlap">Early GET · prefetch 2</string>
 </resources>

@@ -719,7 +719,7 @@ class PlayerHolder(
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
-                        quarkPrefetch.logBuffers(player.totalBufferedDuration, player.isLoading, player.currentPosition, playbackState, "state")
+                        quarkPrefetch.logBuffers(player.totalBufferedDuration, player.isLoading, player.currentPosition, playbackState, "state", player.playbackParameters.speed, player.isPlaying)
                         if (playbackState == Player.STATE_READY) {
                             onSeekLanded("ready")
                             if (!readyMarked) {
@@ -1251,7 +1251,7 @@ class PlayerHolder(
         val now = SystemClock.elapsedRealtime()
         if (now - lastQueueSampleMs >= 950) {
             lastQueueSampleMs = now
-            quarkPrefetch.logBuffers(player.totalBufferedDuration, player.isLoading, player.currentPosition, player.playbackState, "tick")
+            quarkPrefetch.logBuffers(player.totalBufferedDuration, player.isLoading, player.currentPosition, player.playbackState, "tick", player.playbackParameters.speed, player.isPlaying)
         }
         return PlaybackTicks.msToTicks(edge)
     }

@@ -3,8 +3,12 @@
     <string name="quark_prefetch_description">启用夸克分块读取后，同时下载的最大请求数。缓存按余量自动补充，下次播放生效。</string>
     <string name="quark_prefetch_off">0（关闭）</string>
     <string name="quark_adaptive">自适应 2–4 MiB</string>
-    <string name="quark_hedge">夸克请求救援</string>
-    <string name="quark_hedge_desc">固定 4 MiB 并开启预取时，并行补读异常慢的分块，可能增加流量。下次播放生效。</string>
+    <string name="quark_hedge">夸克请求调度</string>
+    <string name="quark_hedge_desc">固定 4 MiB 并启用预取。原版和预测式并行救援，仅监测只记录风险，按时限调度限制乱序。智能模式需预取 3，最多并发 6，可拆分及抢占续传。下次播放生效。</string>
     <string name="quark_classic">原版</string>
     <string name="quark_predictive">预测式</string>
+    <string name="quark_observe">仅监测</string>
+    <string name="quark_deadline">按时限调度</string>
+    <string name="quark_smart">智能</string>
+    <string name="quark_overlap">提前派发 · 预取 2</string>
 </resources>
